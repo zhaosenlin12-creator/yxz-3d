@@ -100,13 +100,17 @@ class MinimaxQuotaBreakerTests(unittest.TestCase):
 class ProviderChainTests(unittest.TestCase):
     """The chain itself must survive a dead provider."""
 
+    def setUp(self):
+        # 链内可达性探测：单测里一律视为在线（否则会真的去连外网）
+        reach = patch.object(api_image, "_provider_reachable", return_value=True)
+        reach.start()
+        self.addCleanup(reach.stop)
+
     def test_auto_chain_starts_with_the_configured_primary(self):
         chain = api_image._provider_chain("auto")
-        # AIXJ (gpt-image-2) carries the pictures; MiniMax (H3) is the
-        # fallback that keeps the chain alive when the gateway is down.
-        self.assertEqual(chain[0], "aixj")
-        self.assertIn("aixj", chain)
-        self.assertIn("minimax", chain)
+        # 默认顺序（按使用方要求）：MiniMax 首选 → 映刻 → AIXJ → jojo → local。
+        self.assertEqual(chain[0], "minimax")
+        self.assertEqual(chain[:3], ["minimax", "yingke", "aixj"])
         self.assertIn("jojo", chain)
         self.assertEqual(chain[-1], "local")
 
@@ -181,6 +185,11 @@ class SingleKeyFailureTests(unittest.TestCase):
 
 class ProviderSkipTests(unittest.TestCase):
     """A provider that is known to be down must not be dialled at all."""
+
+    def setUp(self):
+        reach = patch.object(api_image, "_provider_reachable", return_value=True)
+        reach.start()
+        self.addCleanup(reach.stop)
 
     def test_an_open_provider_is_not_called(self):
         called = []

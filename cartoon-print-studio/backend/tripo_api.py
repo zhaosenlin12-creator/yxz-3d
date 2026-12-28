@@ -24,7 +24,9 @@ download GLB + PBR GLB immediately and convert to STL with trimesh.
 """
 from __future__ import annotations
 
-import os, re, time, json, base64, urllib.request, urllib.error, urllib.parse
+import os, re, threading, time, json, base64, urllib.request, urllib.error, urllib.parse
+
+import keys_store
 from typing import Optional, Dict, Any, List
 
 BASE_V3 = "https://openapi.tripo3d.com/v3"
@@ -38,11 +40,13 @@ BASE_V2_GLOBAL = "https://api.tripo3d.ai/v2/openapi"
 #: the v2 gateway accepts it too.  v3 is therefore tried first, and the
 #: request ladder falls back to v2 on its own whenever v3 refuses the key.
 _api_version = os.environ.get("TRIPO_API_VERSION", "v3").strip() or "v3"
-BASE = _base_for(_api_version) if "_base_for" in globals() else BASE_V2
 
 
 def _base_for(version: str) -> str:
     return BASE_V3 if version == "v3" else BASE_V2
+
+
+BASE = _base_for(_api_version)
 
 
 def _set_version(version: str) -> None:
@@ -72,60 +76,28 @@ def _path(version: str, name: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Key loading (mirror api_image.py pattern: env override + key.txt fallback)
+# Key loading (env override + key file, both resolved by keys_store)
 # ---------------------------------------------------------------------------
-# Prefer <install>/keys.txt, fall back to ~/Desktop/key.txt (Windows convenience)
-_ROOT = os.environ.get("CARTOON_ROOT") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-_KEYFILE = (
-    os.path.join(_ROOT, "keys.txt")
-    if os.path.isfile(os.path.join(_ROOT, "keys.txt"))
-    else os.path.expanduser(r"~\Desktop\key.txt")
-)
-API_KEY = os.environ.get("TRIPO3D_KEY", "").strip()
-
-
-def _load_keys_from_file() -> List[str]:
-    """Every Tripo token found in the key file, in file order.
-
-    The first entry is the primary key; the rest are fallbacks. Tripo keys
-    expire or run out of credit independently, so one key must never be the
-    only reason the whole 3D chain is unavailable.
-    """
-    if not os.path.isfile(_KEYFILE):
-        return []
-    try:
-        with open(_KEYFILE, "r", encoding="utf-8") as f:
-            txt = f.read()
-    except Exception:
-        return []
-    keys: List[str] = []
-
-    def _add(token: str) -> None:
-        if token and token not in keys:
-            keys.append(token)
-
-    # An explicit tripo marker wins the first slot.
-    for line in txt.splitlines():
-        low = line.lower()
-        if "tripo" in low and ("tsk_" in line):
-            m = re.search(r"tsk_[A-Za-z0-9_-]+", line)
-            if m:
-                _add(m.group(0))
-                break
-    # Then any other tsk_ token in the file, in order.
-    for m in re.finditer(r"tsk_[A-Za-z0-9_-]{8,}", txt):
-        _add(m.group(0))
-    return keys
-
-
+# The tokens are re-read on demand so a key added in the settings page works
+# without restarting the backend.  Tripo keys expire or run out of credit
+# independently, so the first entry is the primary key and the rest are
+# fallbacks.
 API_KEYS: List[str] = []
-if API_KEY:
-    API_KEYS.append(API_KEY)
-for _k in _load_keys_from_file():
-    if _k not in API_KEYS:
-        API_KEYS.append(_k)
-if not API_KEY:
-    API_KEY = API_KEYS[0] if API_KEYS else ""
+
+_KEYS_LOCK = threading.Lock()
+
+
+def reload_keys() -> dict:
+    """Re-read the Tripo tokens without restarting the backend."""
+    global API_KEY
+    snapshot = keys_store.load()
+    with _KEYS_LOCK:
+        API_KEYS[:] = snapshot.tripo
+        API_KEY = API_KEYS[0] if API_KEYS else ""
+    return {"tripo": len(API_KEYS)}
+
+
+reload_keys()
 
 _active_key_index = 0
 
@@ -623,7 +595,7 @@ def image_to_model(local_path: str, out_dir: str, *,
                    texture_quality: str = "detailed",
                    face_limit: Optional[int] = None,
                    max_wait: float = 240.0,
-                   on_poll=None) -> Dict[str, Any]:
+                   on_poll=None, on_persistent_failure=None) -> Dict[str, Any]:
     """High-level: upload + create + poll + download."""
     image_token = upload_image(local_path)
     task_id = create_image_to_model(image_token,
@@ -640,7 +612,8 @@ def image_to_model(local_path: str, out_dir: str, *,
                           "model_version": model_version}, _f, ensure_ascii=False)
     except Exception:
         pass
-    task = poll_until_done(task_id, max_wait=max_wait, on_poll=on_poll)
+    task = poll_until_done(task_id, max_wait=max_wait, on_poll=on_poll,
+                           on_persistent_failure=on_persistent_failure)
     paths = download_outputs(task, out_dir)
     if not paths:
         raise RuntimeError(f"Tripo succeeded but no GLB downloaded: {task}")
@@ -799,6 +772,7 @@ def process_for_print(pbr_glb_path: str, out_dir: str, *,
 
 
 if __name__ == "__main__":
+    import sys
     h = health()
     print("health:", h)
     if len(sys.argv) > 1:

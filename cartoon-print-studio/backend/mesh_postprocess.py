@@ -1220,13 +1220,27 @@ def cartoon_3d_figurine(image_path, output_dir, *,
     from PIL import Image as _PILImage
     rgb, alpha = _load_fg(image_path)
 
-    mask = (alpha > 0.05)
-    if mask.sum() == 0:
-        mask = (alpha > 0.0)
+    from scipy import ndimage as nd
+
+    # Fill enclosed highlights on white toys. Respect real transparency,
+    # including holes intentionally drawn in a transparent illustration.
+    if np.all(alpha >= 0.99) and np.percentile(rgb[0], 10) >= 245:
+        alpha = (rgb.min(axis=2) < 240).astype(np.float32)
+    mask = alpha > 0.45
+    if not mask.any():
+        raise ValueError("没有找到作品轮廓，请换一张背景更清楚的图")
+    opaque_photo = not np.any(alpha < 0.01)
+    if not opaque_photo:
+        labels, count = nd.label(mask)
+        areas = np.bincount(labels.ravel())
+        keep = areas >= max(3, int(mask.sum() * 0.0008))
+        keep[0] = False
+        if count and keep.any():
+            mask = keep[labels]
+        if not np.any((alpha > 0) & (alpha < 0.45)):
+            mask = nd.binary_fill_holes(mask)
+    alpha = mask.astype(np.float32)
     ys, xs = np.where(mask)
-    if len(ys) == 0:
-        info = _save_mesh(trimesh.Trimesh(), output_dir)
-        return {**info, "vertices": 0, "faces": 0, "extents_mm": [0, 0, 0], "engine": "cartoon_figurine_v7_puffy"}
     y_lo, y_hi = int(ys.min()), int(ys.max()) + 1
     x_lo, x_hi = int(xs.min()), int(xs.max()) + 1
     rgb_trim = rgb[y_lo:y_hi, x_lo:x_hi]
@@ -1241,226 +1255,78 @@ def cartoon_3d_figurine(image_path, output_dir, *,
     rgb_canvas = np.array(rgb_pil)
     alpha_canvas = np.array(alpha_pil).astype(np.float32) / 255.0
 
-    # --- v7 smoothing -----------------------------------------------
-    # Two passes of blur:
-    #   1. sigma=smooth_sigma removes pixel-level noise (cloth texture, eyes, mouth).
-    #   2. A second broader blur only on the alpha creates the soft falloff
-    #      used for the dome — keeps the silhouette plump instead of stepped.
-    from scipy.ndimage import gaussian_filter as _gblur
-    alpha_canvas = _gblur(alpha_canvas, sigma=float(smooth_sigma))
-    rgb_canvas = _gblur(rgb_canvas.astype(np.float32), sigma=(float(smooth_sigma), float(smooth_sigma), 0)).clip(0, 255).astype(np.uint8)
-    alpha_dome = _gblur(alpha_canvas, sigma=float(dome_sigma))
+    # Build only occupied cells. Blurring alpha before choosing cells used
+    # to expand the outline into a rectangle and erase gaps between limbs.
+    cells = alpha_canvas >= 0.45
+    if not cells.any():
+        raise ValueError("图片轮廓过细，无法生成浮雕")
+    h, w = cells.shape
+    # Two diagonally touching cells make a non-manifold vertical edge.
+    # Fill one of their neighbours before triangulating the grid.
+    for _ in range(h + w):
+        a, b = cells[:-1, :-1], cells[:-1, 1:]
+        c, d = cells[1:, :-1], cells[1:, 1:]
+        left, right = a & d & ~b & ~c, b & c & ~a & ~d
+        if not (left.any() or right.any()):
+            break
+        b[left] = True
+        a[right] = True
 
-    # Smooth silhouette: pull the alpha boundary inward so we get a soft
-    # skirt around the cartoon (printed figurine looks like a plushie, not a sticker).
-    if edge_falloff_mm > 0:
-        # Convert falloff in mm to pixels (relative to image scale)
-        px_per_mm = target_side / float(max_dim_mm)
-        falloff_px = float(edge_falloff_mm) * px_per_mm
-        alpha_canvas = _gblur(alpha_canvas, sigma=falloff_px)
+    unit = float(max_dim_mm) / max(h, w)
+    width_mm, height_mm = w * unit, h * unit
+    # Compute depth on a padded mask so even a full-bleed picture has
+    # a symmetric dome. Smooth depth only, preserving fine paint details.
+    dist = nd.distance_transform_edt(np.pad(cells, 1))[1:-1, 1:-1]
+    falloff = max(0.25, float(edge_falloff_mm) / unit)
+    soft = nd.gaussian_filter(dist, max(0.5, min(float(dome_sigma), falloff / 2)))
+    dome = np.clip(soft / max(1.0, soft.max()), 0, 1) ** float(depth_gamma)
+    relief = float(base_mm) + float(max_depth_mm) * np.sqrt(dome * (2 - dome))
+    ramp = np.clip(dist / falloff, 0, 1)
+    front = (float(thickness_mm) + relief) * (0.65 + 0.35 * ramp)
+    back = (float(back_thickness_mm) + relief * float(back_scale)) * (0.65 + 0.35 * ramp)
 
-    width_mm = float(max_dim_mm) * (new_w / max(new_w, new_h))
-    height_mm = float(max_dim_mm) * (new_h / max(new_w, new_h))
+    def vertex_grid(field):
+        extended = np.pad(field, ((1, 1), (1, 1)), mode="edge")
+        return (extended[:-1, :-1] + extended[1:, :-1]
+                + extended[:-1, 1:] + extended[1:, 1:]) * 0.25
 
-    # --- height field: rounded dome from the smoothed silhouette -------
-    # Use the distance transform of the alpha; centre of the silhouette is the
-    # highest point, edge is low. depth_gamma < 1 flattens the centre slightly
-    # so the dome is round instead of conical.
-    from scipy.ndimage import distance_transform_edt as _edt
-    bin_alpha = (alpha_dome > 0.05).astype(np.float32)
-    if bin_alpha.sum() == 0:
-        bin_alpha = (alpha_canvas > 0.05).astype(np.float32)
-    dist = _edt(bin_alpha > 0.5).astype(np.float32)
-    max_d = max(1.0, float(dist.max()))
-    norm = (dist / max_d).astype(np.float32) ** float(depth_gamma)
-    height = np.where(
-        alpha_canvas > 0.05,
-        float(base_mm) + norm * float(max_depth_mm),
-        0.0,
-    ).astype(np.float32)
-    # Extra smoothing on the height so the dome is buttery
-    height = _gblur(height, sigma=1.0)
-
-    h, w = height.shape
-    yy, xx = np.meshgrid(np.arange(h), np.arange(w), indexing="ij")
-    grid_x = ((xx.astype(np.float32) / max(1, w - 1)) - 0.5) * width_mm
-    grid_z = (1.0 - yy.astype(np.float32) / max(1, h - 1)) * height_mm
-
-    front_y_field = (float(thickness_mm) + height.astype(np.float32))
-    back_y_field = (-float(back_thickness_mm) - height.astype(np.float32) * float(back_scale))
-
-    N = h * w
-    verts_front = np.stack([grid_x.ravel(), front_y_field.ravel(), grid_z.ravel()], axis=1).astype(np.float32)
-    verts_back = np.stack([grid_x.ravel(), back_y_field.ravel(), grid_z.ravel()], axis=1).astype(np.float32)
-    c_front = rgb_canvas.astype(np.float32).reshape(N, 3) / 255.0
-    c_back = (rgb_canvas.astype(np.float32) * 0.62).reshape(N, 3) / 255.0  # back slightly brighter so print shows contrast
-
-    # Front face — winding so outward normal faces +Y (toward camera).
-    front_faces = []
-    for j in range(h - 1):
-        for i in range(w - 1):
-            a = j * w + i
-            b = a + 1
-            c = a + w
-            d = c + 1
-            if height[j, i] > 0 or height[j, i + 1] > 0 or height[j + 1, i] > 0:
-                front_faces.append([a, b, c])
-            if height[j, i + 1] > 0 or height[j + 1, i] > 0 or height[j + 1, i + 1] > 0:
-                front_faces.append([b, d, c])
-    front_faces = np.array(front_faces, dtype=np.int64) if front_faces else np.zeros((0, 3), dtype=np.int64)
-
-    # Back face — flipped winding so outward normal faces -Y.
-    back_faces = []
-    for j in range(h - 1):
-        for i in range(w - 1):
-            a = N + j * w + i
-            b = a + 1
-            c = a + w
-            d = c + 1
-            if height[j, i] > 0 or height[j, i + 1] > 0 or height[j + 1, i] > 0:
-                back_faces.append([a, c, b])
-            if height[j, i + 1] > 0 or height[j + 1, i] > 0 or height[j + 1, i + 1] > 0:
-                back_faces.append([b, c, d])
-    back_faces = np.array(back_faces, dtype=np.int64) if back_faces else np.zeros((0, 3), dtype=np.int64)
-
-    # --- side walls along the silhouette perimeter ---------------------
-    # For each pixel at the edge of the silhouette, build a quad that goes
-    # from the back vertex to the front vertex along the y-axis. Reuse the
-    # front-face and back-face vertex indices so the mesh stays watertight.
-    side_verts_list = []
-    side_colors_list = []
-    side_faces = []
-    # Index helpers: front[j*w+i] = j*w+i, back[j*w+i] = N + j*w+i
-    def fidx(j, i): return j * w + i
-    def bidx(j, i): return N + j * w + i
-    for j in range(h):
-        for i in range(w):
-            if height[j, i] <= 0:
-                continue
-            for dj, di in ((-1, 0), (1, 0), (0, -1), (0, 1)):
-                nj, ni = j + dj, i + di
-                in_bounds = 0 <= nj < h and 0 <= ni < w
-                if in_bounds and height[nj, ni] > 0:
-                    continue
-                if dj == -1:
-                    # top edge of cell (j, i): corners at (i, j) and (i+1, j)
-                    i2 = min(i + 1, w - 1)
-                    v_bb = bidx(j, i)
-                    v_bc = bidx(j, i2)
-                    v_ft = fidx(j, i2)
-                    v_fl = fidx(j, i)
-                    side_faces.append([v_bb, v_bc, v_ft])
-                    side_faces.append([v_bb, v_ft, v_fl])
-                elif dj == 1:
-                    # bottom edge of cell (j, i): corners at (i, j+1) and (i+1, j+1)
-                    i2 = min(i + 1, w - 1)
-                    j2 = min(j + 1, h - 1)
-                    v_bc = bidx(j2, i2)
-                    v_bb = bidx(j2, i)
-                    v_fl = fidx(j2, i)
-                    v_fr = fidx(j2, i2)
-                    side_faces.append([v_bc, v_bb, v_fl])
-                    side_faces.append([v_bc, v_fl, v_fr])
-                elif di == -1:
-                    # left edge of cell (j, i): corners at (i, j) and (i, j+1)
-                    j2 = min(j + 1, h - 1)
-                    v_bb = bidx(j2, i)
-                    v_bt = bidx(j, i)
-                    v_ft = fidx(j, i)
-                    v_fb = fidx(j2, i)
-                    side_faces.append([v_bb, v_bt, v_ft])
-                    side_faces.append([v_bb, v_ft, v_fb])
-                else:
-                    # right edge of cell (j, i): corners at (i+1, j) and (i+1, j+1)
-                    i2 = min(i + 1, w - 1)
-                    j2 = min(j + 1, h - 1)
-                    v_bt = bidx(j, i2)
-                    v_bb = bidx(j2, i2)
-                    v_fb = fidx(j2, i2)
-                    v_ft = fidx(j, i2)
-                    side_faces.append([v_bt, v_bb, v_fb])
-                    side_faces.append([v_bt, v_fb, v_ft])
-
-    all_verts = np.vstack([verts_front, verts_back])
-    all_colors = np.vstack([c_front, c_back])
-    side_faces_arr = np.array(side_faces, dtype=np.int64) if side_faces else np.zeros((0, 3), dtype=np.int64)
-    all_faces = np.vstack([front_faces, back_faces, side_faces_arr])
-
-    # --- base disk --------------------------------------------------
-    # A thin rounded disk under the figurine so it sits on the print bed
-    # without the irregular silhouette edge touching z=0.
+    yy, xx = np.indices((h + 1, w + 1))
+    x, z = (xx - w / 2) * unit, (h - yy) * unit
+    # Negative Y faces the viewer after Z-up -> Y-up. This keeps text
+    # readable without mirroring the object or showing its darker back.
+    front_y = -vertex_grid(nd.gaussian_filter(front, float(smooth_sigma)))
+    back_y = vertex_grid(nd.gaussian_filter(back, float(smooth_sigma)))
+    vertices = np.concatenate([np.stack([x, y, z], -1).reshape(-1, 3)
+                               for y in (front_y, back_y)])
+    colours = np.stack([vertex_grid(channel.astype(float))
+                        for channel in rgb_canvas.transpose(2, 0, 1)], -1).reshape(-1, 3)
+    colours = np.vstack([colours, colours * 0.84]).clip(0, 255).astype(np.uint8)
+    n = (h + 1) * (w + 1)
+    grid = np.arange(n).reshape(h + 1, w + 1)
+    tl, tr = grid[:-1, :-1][cells], grid[:-1, 1:][cells]
+    bl, br = grid[1:, :-1][cells], grid[1:, 1:][cells]
+    surface = np.vstack([np.column_stack(face) for face in ((tl, bl, tr), (tr, bl, br))])
+    faces = [surface, surface[:, ::-1] + n]
+    padded = np.pad(cells, 1)
+    for start, end, neighbour in (
+        (tl, bl, padded[1:-1, :-2]), (bl, br, padded[2:, 1:-1]),
+        (br, tr, padded[1:-1, 2:]), (tr, tl, padded[:-2, 1:-1]),
+    ):
+        exposed = ~neighbour[cells]
+        u, v = start[exposed], end[exposed]
+        faces.extend([np.column_stack((v, u, u + n)), np.column_stack((v, u + n, v + n))])
+    mesh = trimesh.Trimesh(vertices=vertices, faces=np.vstack(faces),
+                           vertex_colors=colours, process=False)
+    mesh.remove_unreferenced_vertices()
     if base_disk_mm > 0:
-        cx = 0.0  # X centered
-        cz = 0.0  # sits on the print bed (z=0)
-        # Build an ellipse slightly larger than the figure footprint (X half-width and Z half-height).
-        # base_disk_scale=1.05 means disk is just 5% wider than the figure.
-        bbox_x = (width_mm / 2.0) * float(base_disk_scale)
-        bbox_z = (height_mm / 2.0) * float(base_disk_scale)
-        disk_n_x = 64
-        disk_n_z = max(8, int(64 * bbox_z / max(bbox_x, 0.001)))
-        disk_y_top = float(base_disk_mm)
-        # Generate vertices along the ellipse perimeter + the disk interior as a single closed mesh
-        # Use a tessellated cylinder with elliptical cross-section
-        disk_verts = []
-        disk_faces_d = []
-        # top ring
-        for k in range(disk_n_x):
-            ang = 2.0 * np.pi * k / disk_n_x
-            x = cx + bbox_x * np.cos(ang)
-            z = cz + bbox_z * np.sin(ang)
-            disk_verts.append([x, disk_y_top, z])
-        # bottom ring
-        for k in range(disk_n_x):
-            ang = 2.0 * np.pi * k / disk_n_x
-            x = cx + bbox_x * np.cos(ang)
-            z = cz + bbox_z * np.sin(ang)
-            disk_verts.append([x, 0.0, z])
-        # side quads
-        for k in range(disk_n_x):
-            k2 = (k + 1) % disk_n_x
-            top_a = k
-            top_b = k2
-            bot_a = k + disk_n_x
-            bot_b = k2 + disk_n_x
-            # Wind the wall outward so the disk closes as a solid body.
-            disk_faces_d.append([bot_a, top_b, bot_b])
-            disk_faces_d.append([bot_a, top_a, top_b])
-        # bottom cap (single center fan)
-        center_idx = len(disk_verts)
-        disk_verts.append([cx, 0.0, cz])
-        for k in range(disk_n_x):
-            k2 = (k + 1) % disk_n_x
-            disk_faces_d.append([center_idx, k + disk_n_x, k2 + disk_n_x])
-        # top cap (single center fan) — sits at z=disk_y_top facing up
-        top_center_idx = len(disk_verts)
-        disk_verts.append([cx, disk_y_top, cz])
-        for k in range(disk_n_x):
-            k2 = (k + 1) % disk_n_x
-            disk_faces_d.append([top_center_idx, k2, k])
-
-        disk_verts = np.array(disk_verts, dtype=np.float32)
-        disk_faces_d = np.array(disk_faces_d, dtype=np.int64)
-        # Center the disk on the figure's centroid in X/Z
-        fig_bb_min = all_verts.min(axis=0); fig_bb_max = all_verts.max(axis=0)  # just for centroid
-        cx_target = 0.5 * (fig_bb_min[0] + fig_bb_max[0])
-        cz_target = 0.5 * (fig_bb_min[2] + fig_bb_max[2])
-        disk_verts[:, 0] += (cx_target - cx)
-        disk_verts[:, 2] += (cz_target - cz)
-
-        # Disk colors: averaged cartoon colour, slightly darker so it reads as base
-        disk_center_color = (rgb_canvas.astype(np.float32).reshape(-1, 3).mean(axis=0) / 255.0) * 0.7
-        disk_colors = np.tile(disk_center_color, (len(disk_verts), 1)).astype(np.float32)
-
-        all_verts = np.vstack([all_verts, disk_verts])
-        all_colors = np.vstack([all_colors, disk_colors])
-        # offset disk face indices (side walls reuse front/back verts, no offset needed)
-        disk_faces_d_offset = disk_faces_d + (2 * N)
-        all_faces = np.vstack([all_faces, disk_faces_d_offset])
-
-    mesh = trimesh.Trimesh(vertices=all_verts,
-                          faces=all_faces,
-                          vertex_colors=(all_colors * 255).astype(np.uint8))
-    mesh = _sanitize_printable_mesh(mesh)
+        # The print bed is XY. The previous disk ran vertically through
+        # the portrait and stuck out above the head.
+        base = trimesh.creation.cylinder(radius=1, height=float(base_disk_mm), sections=96)
+        base.apply_scale([width_mm * float(base_disk_scale) / 2, max(12, mesh.extents[1] * 0.52), 1])
+        base.apply_translation([0, 0, float(base_disk_mm) / 2])
+        base.visual.vertex_colors = [155, 183, 226, 255]
+        mesh.apply_translation([0, 0, float(base_disk_mm) * 0.8])
+        mesh = trimesh.util.concatenate([mesh, base])
 
     # --- final placement -----------------------------------------------
     # Sit flat on z=0, center Y around 0, and lift slightly so the disk is the

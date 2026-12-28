@@ -32,6 +32,7 @@ defineExpose({
       <template v-else-if="background.kind === BackgroundKind.Image">
         <img
           :src="background.src"
+          alt=""
           class="h-full w-full object-cover"
           loading="lazy"
           decoding="async"

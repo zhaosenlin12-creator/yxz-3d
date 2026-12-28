@@ -8,10 +8,12 @@ import { storeToRefs } from 'pinia'
 import { computed, ref, watch } from 'vue'
 
 import { detectYXZLocalSoftware, openYXZExportInSoftware } from '../../composables/use-yxz-print-preview'
+import { openCanvasTab, publishModelTab, publishPreviewTabs } from '../../composables/use-yxz-preview-tabs'
 import { useChatOrchestratorStore } from '../../stores/chat'
 import { useChatSessionStore } from '../../stores/chat/session-store'
 import { useConsciousnessStore } from '../../stores/modules/consciousness'
 import { useProvidersStore } from '../../stores/providers'
+import { useYXZWorkspaceStore } from '../../stores/workspace'
 
 const props = withDefaults(defineProps<{
   open: boolean
@@ -176,16 +178,29 @@ async function startGuidedChat() {
   }
 }
 
+/**
+ * Continue in the right pane instead of a second browser window.
+ *
+ * Was: `/yxz-studio` in a new tab.  Now: the design becomes an image tab and the
+ * canvas editor opens on it, with the model tab next to it when one exists.
+ */
 function openStudio() {
   const creation = latestCreation.value
   if (!creation?.sessionId || typeof window === 'undefined')
     return
-  const url = new URL('/yxz-studio', window.location.origin)
-  url.searchParams.set('session', creation.sessionId)
-  url.searchParams.set('image', String(creation.preview?.index ?? 0))
-  url.searchParams.set('src', creation.preview?.src ?? '')
-  url.searchParams.set('caption', creation.preview?.caption || creation.description || '宜小智创作方案')
-  window.open(url.toString(), '_blank', 'noopener,noreferrer')
+
+  const store = useYXZWorkspaceStore()
+  publishPreviewTabs(creation.sessionId, [{
+    index: creation.preview?.index ?? 0,
+    src: creation.preview?.src ?? '',
+    caption: creation.preview?.caption || creation.description || '宜小智创作方案',
+  }])
+  if (creation.model)
+    publishModelTab(creation.sessionId, '3D 模型')
+
+  const imageTab = store.tabs.find(tab => tab.kind === 'image' && tab.sessionId === creation.sessionId)
+  if (imageTab)
+    store.activate(openCanvasTab(imageTab))
 }
 
 async function openInSoftware(tool: YXZLocalSoftware) {

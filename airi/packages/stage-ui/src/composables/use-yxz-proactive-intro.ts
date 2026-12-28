@@ -1,7 +1,7 @@
 import type { ChatHistoryItem } from '../types/chat'
 
 export const YXZ_PROACTIVE_INTRO_ID = 'yxz-proactive-intro'
-export const YXZ_PROACTIVE_INTRO_TEXT = '你好，我是宜小智，你的 AI 智能创造伙伴。你可以直接告诉我想做的产品，我会一步步帮你完善方案、生成预览，再进入 3D 制作。今天最想做什么？'
+export const YXZ_PROACTIVE_INTRO_TEXT = '嗨，我是宜小智！你想做什么？说一说、画一画，或者给我看张照片吧。'
 
 export function createYXZProactiveIntro(createdAt = Date.now()): ChatHistoryItem {
   return {

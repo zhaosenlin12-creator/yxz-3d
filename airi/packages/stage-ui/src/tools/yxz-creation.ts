@@ -5,8 +5,11 @@ import { tool } from '@xsai/tool'
 import { nanoid } from 'nanoid'
 import { z } from 'zod'
 
-import { buildYXZPreviewPrompt, createYXZCartoonModel, createYXZLaserBackground, createYXZLaserCard, createYXZPreview, createYXZPreviewFromImage, hasYXZUploadedPicture, previewImageSrc } from '../composables/use-yxz-print-preview'
+import { buildYXZPreviewPrompt, createYXZLaserBackground, createYXZLaserCard, createYXZPreview, createYXZPreviewFromImage, hasYXZUploadedPicture, previewImageSrc } from '../composables/use-yxz-print-preview'
 import { classifyYXZVisitorIntent, extractYXZRequirementSignals } from '../composables/use-yxz-guidance'
+import { buildInWorkspace } from '../composables/use-yxz-build-tab'
+import { useYXZWorkspaceStore } from '../stores/workspace'
+import { beginPendingPreview, publishPreviewTabs, updatePendingPreview } from '../composables/use-yxz-preview-tabs'
 import { useYXZRequirementMemory } from '../composables/use-yxz-requirement-memory'
 import { useChatSessionStore } from '../stores/chat/session-store'
 import { shortId } from '../utils/uuid'
@@ -135,7 +138,9 @@ function appendCreationCard(input: {
       description: input.description,
       options: input.options,
       preview: input.preview,
-      previews: input.previews,
+      previews: input.previews ?? (existingIndex >= 0
+        ? (messages[existingIndex] as ChatAssistantMessage).yxzCreation?.previews
+        : undefined),
       model: input.model,
       status: input.status,
       progressMsg: input.progressMsg,
@@ -175,14 +180,19 @@ async function runYXZModelBuild(input: {
     options: input.options,
     preview: input.preview,
   }
+  const active = useYXZWorkspaceStore().activeTab
+  if (active?.kind === 'image' && active.sessionId === input.sessionId && active.source && active.index !== undefined) {
+    card.preview = { index: active.index, src: active.source, caption: active.title }
+  }
   if (!input.sessionId)
     throw new Error('缺少预览会话，无法生成 3D 模型')
 
   appendCreationCard({ ...card, status: 'model-building' })
   try {
-    const result = await createYXZCartoonModel({
+    const result = await buildInWorkspace({
+      picture: card.preview.src,
       sessionId: input.sessionId,
-      imageIndex: input.imageIndex,
+      imageIndex: card.preview.index,
       signal: input.signal,
       onProgress: progress => appendCreationCard({
         ...card,
@@ -444,9 +454,23 @@ export async function createYXZCreationTools() {
           preview: { index: 0, src: '', caption: '产品预览' },
         }
         appendCreationCard({ ...buildingCard, status: 'preview-building' })
+        // 一开始就在右栏放一个「生成中」标签，别让右边空着等 60 秒。
+        const pendingId = beginPendingPreview(sessionId, '设计 1')
         try {
           const onProgress = (message: string) => {
             appendCreationCard({ ...buildingCard, status: 'preview-building', progressMsg: message })
+            updatePendingPreview(sessionId, message)
+            // 后端每落盘一张就发 `ready-<index>`（"第 N 张已经出来了"）。
+            // 收到就把这一张先变成一个右栏标签 —— 不用等四张全好。
+            const ready = /第 (\d+) 张已经出来了$/.exec(message)
+            if (ready) {
+              const index = Math.max(0, Number(ready[1]) - 1)
+              publishPreviewTabs(sessionId, [{
+                index,
+                src: `/api/data/${sessionId}/previews/img_${index}.png?v=${Date.now()}`,
+                caption: `方案 ${index + 1}`,
+              }])
+            }
           }
           const previewPrompt = reference
             ? [reference.description, description, ...constraints].filter(Boolean).join('。')
@@ -482,6 +506,10 @@ export async function createYXZCreationTools() {
           })
           const preview = toCard(item)
           const previews = result.previews.map(toCard)
+          const workspace = useYXZWorkspaceStore()
+          if (result.sessionId !== sessionId)
+            workspace.closeTab(pendingId)
+          publishPreviewTabs(result.sessionId, previews)
           appendCreationCard({ sessionId: result.sessionId, description, options: constraints, preview, previews, status: 'preview' })
           // A draft from the local fallback is not the same thing as a
           // finished render, and the visitor has to be told which one
@@ -503,6 +531,10 @@ export async function createYXZCreationTools() {
           // Never let a failed preview kill the conversation.  The visitor
           // gets a reply and a way forward instead of a dead chat turn.
           const reason = error instanceof Error ? error.message : '未知错误'
+          const workspace = useYXZWorkspaceStore()
+          const pending = workspace.tabs.find(t => t.id === pendingId)
+          if (pending?.status === 'loading')
+            workspace.updateTab(pending.id, { title: '生成未完成', status: 'failed' })
           // The placeholder card must not stay on "正在出图" forever.
           appendCreationCard({
             ...buildingCard,
@@ -535,7 +567,8 @@ export async function createYXZCreationTools() {
           const card = [...messages].reverse().find((message): message is ChatAssistantMessage & { createdAt?: number } => message.role === 'assistant'
             && message.yxzCreation?.kind === 'yxz-creation'
             && message.yxzCreation.status === 'preview'
-            && message.yxzCreation.preview.index === imageIndex)
+            && message.yxzCreation.sessionId === sessionId
+            && (message.yxzCreation.preview.index === imageIndex || !!message.yxzCreation.previews?.some(item => item.index === imageIndex)))
           const creation = card?.yxzCreation
           if (!creation)
             throw new Error('请先在当前对话生成并确认预览图')

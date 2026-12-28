@@ -160,6 +160,11 @@ def _load_model(name: Optional[str] = None):
 
         directory = model_dir(wanted)
         if not _model_present(wanted):
+            # P3-C：模型改成可选语音包；没有安装时不要偷偷下载 141 MB。
+            allow = (os.environ.get("YXZ_ASR_ALLOW_DOWNLOAD", "1") or "1").strip().lower()
+            if allow in ("0", "false", "no", "off"):
+                _model_error = "本地语音识别模型未安装（可选语音包）：菜单「应用 → 安装语音包…」导入 Yixiaozhi-VoicePack.zip"
+                return None
             directory = _download_model(wanted)
         if directory is None:
             _model_error = "语音识别模型未安装"
@@ -181,6 +186,21 @@ def _load_model(name: Optional[str] = None):
         _model_name = wanted
         _model_error = None
         return _model
+
+
+def reload_model_root(root) -> None:
+    """Point the engine at another model root (voice pack just installed).
+
+    Clears the loaded-model cache and the one-shot loader flag so the next
+    warm_up()/transcribe() picks the new files up without restarting.
+    """
+    global MODEL_ROOT, _model, _model_error, _model_name, _load_started
+    MODEL_ROOT = Path(root)
+    _models.clear()
+    _model = None
+    _model_error = None
+    _model_name = None
+    _load_started = False
 
 
 def _thread_count() -> int:

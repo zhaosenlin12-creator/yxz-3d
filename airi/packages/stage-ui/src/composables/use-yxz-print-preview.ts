@@ -46,9 +46,18 @@ export interface YXZPreviewFromImageRequest {
 }
 
 export interface YXZModelRequest {
+  localRelief?: boolean
   sessionId: string
   imageIndex: number
   customImage?: string
+  /** 目标高度（毫米）。打印出来的实际尺寸。 */
+  targetHeightMm?: number
+  /** 面数上限；不填交给服务端默认。 */
+  faceLimit?: number | null
+  /** 贴图精度：standard | detailed。 */
+  textureQuality?: 'standard' | 'detailed'
+  /** 是否上色（false = 无贴图，省 10-20 credits）。 */
+  texture?: boolean
   signal?: AbortSignal
   onProgress?: (progress: YXZModelProgress) => void
 }
@@ -199,7 +208,19 @@ export const YXZ_MODEL_TIMEOUT_MS = 10 * 60_000
 export const YXZ_LASER_CARD_TIMEOUT_MS = 120_000
 
 export function getYXZPrintApiBase() {
-  const configured = (import.meta.env.VITE_CARTOON_PRINT_API || 'http://127.0.0.1:8000').replace(TRAILING_SLASH_RE, '')
+  const raw = import.meta.env.VITE_CARTOON_PRINT_API
+  // NOTE: with nothing configured, use a relative path (same origin).
+  //
+  // The desktop build must not bake an absolute address: the packaged backend
+  // picks a free port at startup (8000 is often taken), and a compiled-in
+  // "http://127.0.0.1:8000" then points at a server that is not there -- the
+  // setup page stayed empty and every request failed.  Same origin is correct
+  // in both worlds: the vite dev server proxies /api, and in the packaged app
+  // the backend serves this page itself.
+  if (!raw)
+    return ''
+
+  const configured = String(raw).replace(TRAILING_SLASH_RE, '')
   // 局域网里别的电脑打开这个页面时，配置里的 127.0.0.1 指的是访问者自己
   // 那台电脑：对话走 runtime 通道还能通，3D 生成和预览走这个地址必然失败。
   // 前端已经把 /api 代理到本机的宜小智后端，所以这里改用同源地址，
@@ -513,7 +534,7 @@ export async function detectYXZLocalSoftware(fetcher: typeof fetch = fetch): Pro
   }))
 }
 
-export async function openYXZExportInSoftware(request: { softwareId: string, sessionId?: string, format?: string, path?: string }, fetcher: typeof fetch = fetch) {
+export async function openYXZExportInSoftware(request: { softwareId: string, sessionId?: string, format?: string, path?: string, relief?: boolean }, fetcher: typeof fetch = fetch) {
   const response = await fetcher(`${getYXZPrintApiBase()}/api/software/open`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -521,6 +542,7 @@ export async function openYXZExportInSoftware(request: { softwareId: string, ses
       software_id: request.softwareId,
       session_id: request.sessionId ?? '',
       fmt: request.format ?? 'stl',
+      ...(request.relief ? { relief: true } : {}),
       ...(request.path ? { path: request.path } : {}),
     }),
   })
@@ -742,7 +764,98 @@ export async function openYXZLaserCardInSoftware(softwareId: string, sessionId: 
   return raw
 }
 
+/**
+ * 进度流 SSE 是否可用：只在真实浏览器窗口里用；vitest（node 环境）与
+ * 没有 EventSource 的宿主仍走原来的轮询实现。
+ */
+function canStreamYXZProgress() {
+  return typeof window !== 'undefined' && typeof window.EventSource !== 'undefined'
+}
+
+function parseYXZProgressEvent(raw: string): Record<string, unknown> | undefined {
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    return isRecord(parsed) ? parsed : undefined
+  }
+  catch {
+    return undefined
+  }
+}
+
+function isYXZProgressTerminal(event: Record<string, unknown>) {
+  return event.step === 'done' || event.step === 'fail' || event.stage === 'done' || event.stage === 'failed'
+}
+
+/**
+ * 跟随 SSE 进度流。返回 true 表示已经把整条流处理完（收到终态事件或已中止）；
+ * 返回 false 表示连接失败，调用方应退回轮询（旧端点仍然保留）。
+ */
+function streamYXZProgress(
+  sessionId: string,
+  signal: AbortSignal,
+  onEvent: (event: Record<string, unknown>) => void,
+  since = 0,
+): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false
+    let source: EventSource | undefined
+
+    const finish = (handled: boolean) => {
+      if (settled)
+        return
+      settled = true
+      source?.close()
+      signal.removeEventListener('abort', onAbort)
+      resolve(handled)
+    }
+    const onAbort = () => finish(true)
+
+    if (signal.aborted) {
+      finish(true)
+      return
+    }
+    try {
+      source = new EventSource(`${getYXZPrintApiBase()}/api/progress/${encodeURIComponent(sessionId)}/stream?since=${since}`)
+    }
+    catch {
+      finish(false)
+      return
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    source.onmessage = (message) => {
+      const event = parseYXZProgressEvent(message.data)
+      if (!event)
+        return
+      onEvent(event)
+      if (isYXZProgressTerminal(event))
+        finish(true)
+    }
+    // 连接被拒 / 中途断开：交回轮询，由旧循环把剩下的事件读完。
+    source.onerror = () => finish(false)
+  })
+}
+
 async function pollYXZModelProgress(sessionId: string, signal: AbortSignal, onProgress?: (progress: YXZModelProgress) => void, fetcher: typeof fetch = fetch, since = 0) {
+  if (canStreamYXZProgress()) {
+    const handled = await streamYXZProgress(sessionId, signal, (event) => {
+      const timestamp = typeof event.ts === 'number' ? event.ts : since
+      since = Math.max(since, timestamp)
+      onProgress?.({
+        percent: typeof event.percent === 'number' ? event.percent : 0,
+        message: typeof event.message === 'string' ? event.message : '正在生成 3D 模型…',
+        step: typeof event.step === 'string' ? event.step : undefined,
+        stage: typeof event.stage === 'string'
+          ? event.stage as YXZBuildStage
+          : resolveYXZBuildStage(
+              typeof event.step === 'string' ? event.step : undefined,
+              typeof event.percent === 'number' ? event.percent : 0,
+            ),
+      })
+    }, since)
+    if (handled)
+      return
+  }
+
   while (!signal.aborted) {
     try {
       const response = await fetcher(`${getYXZPrintApiBase()}/api/progress/${encodeURIComponent(sessionId)}?since=${since}`, { signal })
@@ -793,10 +906,37 @@ async function pollYXZPreviewProgress(
   onProgress?: (message: string) => void,
   fetcher: typeof fetch = fetch,
 ) {
-  let since = 0
+  let since = Date.now() / 1000
   let lastMessage = ''
   let lastMessageAt = Date.now()
   let lastHeartbeatAt = 0
+  if (canStreamYXZProgress()) {
+    // SSE 没有事件时保持“已经 N 秒”的提示，和轮询版行为一致。
+    const heartbeat = setInterval(() => {
+      const now = Date.now()
+      if (lastMessage && now - lastMessageAt > 10_000 && now - lastHeartbeatAt > 10_000) {
+        lastHeartbeatAt = now
+        onProgress?.(`${lastMessage}（已经 ${Math.round((now - lastMessageAt) / 1000)} 秒）`)
+      }
+    }, 1000)
+    try {
+      const handled = await streamYXZProgress(sessionId, signal, (event) => {
+        const timestamp = typeof event.ts === 'number' ? event.ts : since
+        since = Math.max(since, timestamp)
+        const message = typeof event.message === 'string' ? event.message : ''
+        if (message) {
+          lastMessage = message
+          lastMessageAt = Date.now()
+          onProgress?.(message)
+        }
+      }, since)
+      if (handled)
+        return
+    }
+    finally {
+      clearInterval(heartbeat)
+    }
+  }
   while (!signal.aborted) {
     try {
       const response = await fetcher(`${getYXZPrintApiBase()}/api/progress/${encodeURIComponent(sessionId)}?since=${since}`, { signal })
@@ -919,7 +1059,7 @@ export async function createYXZCartoonModel(request: YXZModelRequest, fetcher: t
       return await buildYXZModelOnServer(request, linked, fetcher)
     }
     catch (error) {
-      if (error instanceof YXZBuildEndpointMissingError) {
+      if (error instanceof YXZBuildEndpointMissingError && !request.localRelief) {
         // An older backend without the server-side chain: fall back to
         // walking the engines from here.
         return await buildYXZModelInBrowser(request, linked, fetcher)
@@ -951,7 +1091,12 @@ async function buildYXZModelOnServer(
   const body = JSON.stringify({
     session_id: request.sessionId,
     image_index: request.imageIndex,
+    ...(request.localRelief ? { local_relief: true } : {}),
     ...(request.customImage ? { custom_image: request.customImage } : {}),
+    ...(typeof request.targetHeightMm === 'number' ? { target_height_mm: request.targetHeightMm } : {}),
+    ...(typeof request.faceLimit === 'number' && request.faceLimit > 0 ? { face_limit: request.faceLimit } : {}),
+    ...(request.textureQuality ? { texture_quality: request.textureQuality } : {}),
+    ...(typeof request.texture === 'boolean' ? { texture: request.texture } : {}),
   })
 
   let response: Response | undefined
@@ -1009,8 +1154,8 @@ async function buildYXZModelOnServer(
   return {
     sessionId: raw.session_id,
     modelUrl: absolutePrintApiUrl(raw.model_url),
-    glbUrl: absolutePrintApiUrl(`/api/export/${raw.session_id}/glb`),
-    stlUrl: absolutePrintApiUrl(`/api/export/${raw.session_id}/stl`),
+    glbUrl: absolutePrintApiUrl(raw.model_url.includes('/model_relief/') ? raw.model_url : `/api/export/${raw.session_id}/glb`),
+    stlUrl: absolutePrintApiUrl(raw.model_url.includes('/model_relief/') ? raw.model_url.replace(/mesh\.glb$/, 'mesh.stl') : `/api/export/${raw.session_id}/stl`),
     engine: typeof raw.engine === 'string' ? raw.engine : '3d',
     sheetCropped: raw.sheet_cropped === true,
   }

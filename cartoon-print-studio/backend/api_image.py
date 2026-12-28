@@ -12,6 +12,8 @@ from __future__ import annotations
 import os, time, base64, json, urllib.request, urllib.error
 import re
 import threading
+
+import keys_store
 import progress as _pg
 from typing import List, Tuple, Optional
 
@@ -22,107 +24,52 @@ JOJO_KEYS = [k for k in [os.environ.get("JOJO_IMAGE_KEY", "").strip()] if k]
 # AIXJ image (primary provider, OpenAI-compatible /images/generations)
 AIXJ_BASE = os.environ.get("AIXJ_IMAGE_BASE", "https://aixj.vip/v1")
 AIXJ_IMAGE_KEYS = [k for k in [os.environ.get("AIXJ_IMAGE_KEY", "").strip()] if k]
-AIXJ_IMAGE_MODEL = "gpt-image-2"
+# AIXJ（网关）有两个出图模型：`image-1` 免费、`gpt-image-2` 付费但更稳。
+# 默认用免费的 image-1；它失败时自动回落 gpt-image-2，不至于整批出不来。
+# 可用环境变量 AIXJ_IMAGE_MODEL 覆盖。
+AIXJ_IMAGE_MODEL = os.environ.get("AIXJ_IMAGE_MODEL", "image-1")
+AIXJ_IMAGE_FALLBACK_MODEL = "gpt-image-2"
+
+# 映刻（yingke）网关：OpenAI 兼容，/images/generations 同形状。
+# 实测 ¥0.05/张（1K），yk-image-26 约 25s、gpt-image-2 约 52s。
+YINGKE_BASE = os.environ.get("YINGKE_IMAGE_BASE", "https://app.hfhfghfg.xyz/v1").rstrip("/")
+YINGKE_IMAGE_MODEL = os.environ.get("YINGKE_IMAGE_MODEL", "gpt-image-2")
+YINGKE_IMAGE_FALLBACK_MODEL = "yk-image-26" if YINGKE_IMAGE_MODEL == "gpt-image-2" else "gpt-image-2"
+YINGKE_IMAGE_KEYS: List[str] = []
+_YINGKE_DEAD_KEYS: set = set()
+_YINGKE_UNTIL = {}
+_yingke_turn = 0
+YINGKE_KEY_LABEL = "yingke-image-key"
 
 # MiniMax image (fallback provider)
 MINIMAX_IMAGE_KEYS = [k for k in [os.environ.get("MINIMAX_IMAGE_KEY", "").strip()] if k]
 
-# Prefer <install>/keys.txt, fall back to ~/Desktop/key.txt (Windows convenience)
-_ROOT = os.environ.get("CARTOON_ROOT") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-_KEYFILE = (
-    os.path.join(_ROOT, "keys.txt")
-    if os.path.isfile(os.path.join(_ROOT, "keys.txt"))
-    else os.path.expanduser(r"~\Desktop\key.txt")
-)
+# Key loading lives in keys_store now (single parser, single set of rules).
+_KEYS_LOCK = threading.Lock()
 
 
-def _classify_keys_from_file():
-    """Parse keys.txt and fill AIXJ_IMAGE_KEYS / JOJO_KEYS / MINIMAX_IMAGE_KEYS.
-
-    Label matching is case-insensitive and accepts ':' or '：'.
-    sk-cp- prefixed keys without a label are treated as MiniMax as before.
-    """
-    if not os.path.isfile(_KEYFILE):
-        return
-    try:
-        with open(_KEYFILE, "r", encoding="utf-8") as f:
-            lines = f.read().splitlines()
-    except Exception:
-        return
-    for line in lines:
-        low = line.lower().strip()
-        if not low.startswith("sk-") and not any(
-                tag in low for tag in ("aixj", "jojo", "minimax", "image")):
-            continue
-        key = None
-        label = ""
-        if ":" in line or "：" in line:
-            parts = re.split(r"[:：]\s*", line, maxsplit=1)
-            if len(parts) == 2 and parts[1].strip().startswith("sk-"):
-                key = parts[1].strip()
-                label = parts[0].lower()
-        elif line.strip().startswith("sk-"):
-            key = line.strip()
-            label = ""
-        if not key:
-            continue
-        if "aixj" in label and "image" in label:
-            if key not in AIXJ_IMAGE_KEYS:
-                AIXJ_IMAGE_KEYS.append(key)
-        elif "jojo" in label:
-            if key not in JOJO_KEYS:
-                JOJO_KEYS.append(key)
-        elif "minimax" in label and "image" in label:
-            if key not in MINIMAX_IMAGE_KEYS:
-                MINIMAX_IMAGE_KEYS.append(key)
-        elif key.startswith("sk-cp-"):
-            if key not in MINIMAX_IMAGE_KEYS:
-                MINIMAX_IMAGE_KEYS.append(key)
+def reload_keys() -> dict:
+    """Re-read every image key without restarting the backend."""
+    snapshot = keys_store.load()
+    with _KEYS_LOCK:
+        AIXJ_IMAGE_KEYS[:] = snapshot.image_aixj
+        JOJO_KEYS[:] = snapshot.image_jojo
+        MINIMAX_IMAGE_KEYS[:] = snapshot.image_minimax
+        # 映刻（yingke）的 key 走「目录通用标签」桶。
+        yingke_keys = list(snapshot.by_label.get(YINGKE_KEY_LABEL, []))
+        env_key = os.environ.get("YINGKE_IMAGE_KEY", "").strip()
+        if env_key and env_key not in yingke_keys:
+            yingke_keys.append(env_key)
+        YINGKE_IMAGE_KEYS[:] = [k for k in yingke_keys if k]
+    return {
+        "aixj": len(AIXJ_IMAGE_KEYS),
+        "jojo": len(JOJO_KEYS),
+        "minimax": len(MINIMAX_IMAGE_KEYS),
+        "yingke": len(YINGKE_IMAGE_KEYS),
+    }
 
 
-def _minimax_image_keys_from_file():
-    if not os.path.isfile(_KEYFILE):
-        return
-    try:
-        with open(_KEYFILE, "r", encoding="utf-8") as f:
-            txt = f.read()
-        # only sk-cp-... keys considered minimax
-        for m in re.finditer(r"sk-cp-[A-Za-z0-9_\-]{30,}", txt):
-            k = m.group(0)
-            if k not in MINIMAX_IMAGE_KEYS:
-                MINIMAX_IMAGE_KEYS.append(k)
-    except Exception:
-        pass
-
-
-def _aixj_image_keys_from_codex_env():
-    """Safety net for the aixj image key.
-
-    The key in keys.txt can be rotated on the provider side and go stale
-    (it then answers 401).  The desktop tooling keeps the live key in
-    ``~/.codex/secrets/aixj.env``; picking it up here means the image chain
-    keeps working without touching keys.txt by hand.
-    """
-    path = os.path.expanduser(r"~\.codex\secrets\aixj.env")
-    if not os.path.isfile(path):
-        return
-    try:
-        with open(path, "r", encoding="utf-8") as handle:
-            lines = handle.read().splitlines()
-    except Exception:
-        return
-    for line in lines:
-        name, _, value = line.strip().partition("=")
-        key = value.strip()
-        if name.strip() != "AIXJ_IMAGE_API_KEY" or not key.startswith("sk-"):
-            continue
-        if key not in AIXJ_IMAGE_KEYS:
-            AIXJ_IMAGE_KEYS.append(key)
-
-
-_classify_keys_from_file()
-_minimax_image_keys_from_file()
-_aixj_image_keys_from_codex_env()
+reload_keys()
 
 # Strip empties
 JOJO_KEYS = [k for k in JOJO_KEYS if k]
@@ -135,7 +82,7 @@ AIXJ_IMAGE_KEY = AIXJ_IMAGE_KEYS[0] if AIXJ_IMAGE_KEYS else ""
 
 def has_cloud_image_keys() -> bool:
     """True when at least one cloud image provider has a key loaded."""
-    return bool(AIXJ_IMAGE_KEYS or MINIMAX_IMAGE_KEYS or JOJO_KEYS)
+    return bool(AIXJ_IMAGE_KEYS or MINIMAX_IMAGE_KEYS or JOJO_KEYS or YINGKE_IMAGE_KEYS)
 
 # Per-key circuit breaker. When a key returns 401/402/403 or quota /
 # balance text, we blacklist it for the rest of this process so we
@@ -251,6 +198,133 @@ def _prepare_reference(image_bytes: bytes, max_side: int = 1024) -> Optional[byt
         return None
 
 
+def _open_http(method: str, url: str, *, body: Optional[bytes] = None, headers: Optional[dict] = None,
+               connect_timeout: float = 4.0, read_timeout: float = 60.0,
+               depth: int = 0, max_redirects: int = 3):
+    """HTTP 请求：连接超时与读取超时分开。
+
+    urllib 只有一个 timeout，遇到不可达主机时会把全部预算耗在建连上。这里
+    TCP 建连最多等 ``connect_timeout`` 秒（默认 4 s），建好后读取再用
+    ``read_timeout``。每个解析出来的地址都会轮流尝试 —— 映刻的图片 CDN 就是
+    一个地址会超时、另一个正常。
+
+    返回 ``(status, headers_dict, body_bytes)``；全部地址都失败时抛出最后的异常。
+    """
+    import http.client
+    import socket
+    import ssl as _ssl
+    from urllib.parse import urljoin, urlsplit
+
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ValueError(f"unsupported url scheme: {url}")
+    host = parts.hostname
+    port = parts.port or (443 if parts.scheme == "https" else 80)
+    path = parts.path + (("?" + parts.query) if parts.query else "")
+    infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    last_exc: Optional[Exception] = None
+    seen = set()
+    for info in infos:
+        sockaddr = info[4]
+        if sockaddr in seen:
+            continue
+        seen.add(sockaddr)
+        try:
+            raw = socket.create_connection(sockaddr, timeout=connect_timeout)
+            if parts.scheme == "https":
+                raw = _ssl.create_default_context().wrap_socket(raw, server_hostname=host)
+            raw.settimeout(read_timeout)
+            conn = (http.client.HTTPSConnection(host, port, timeout=read_timeout)
+                    if parts.scheme == "https"
+                    else http.client.HTTPConnection(host, port, timeout=read_timeout))
+            conn.sock = raw
+            req_headers = dict(headers or {})
+            req_headers.setdefault("Host", host)
+            conn.request(method, path, body=body, headers=req_headers)
+            resp = conn.getresponse()
+            status = resp.status
+            if status in (301, 302, 303, 307, 308) and depth < max_redirects:
+                loc = resp.getheader("Location")
+                resp.read()
+                if loc:
+                    keep = status in (307, 308)
+                    return _open_http(method if keep else "GET", urljoin(url, loc),
+                                      body=body if keep else None, headers=headers,
+                                      connect_timeout=connect_timeout, read_timeout=read_timeout,
+                                      depth=depth + 1, max_redirects=max_redirects)
+            return status, dict(resp.getheaders()), resp.read()
+        except Exception as exc:  # 这个地址不行，换下一个
+            last_exc = exc
+            print(f"[http] {host}@{sockaddr[0]} failed: {type(exc).__name__}: {str(exc)[:80]}", flush=True)
+    if last_exc is not None:
+        raise last_exc
+    raise OSError(f"no address for {host}")
+
+
+def _download_via_ip(url: str, headers: dict, timeout: float = 30.0, depth: int = 0) -> Optional[bytes]:
+    """按解析出来的每个 IP 依次尝试下载（底层走 _open_http；保留旧入口）。"""
+    try:
+        status, _, data = _open_http("GET", url, headers=headers,
+                                     connect_timeout=min(4.0, timeout), read_timeout=timeout,
+                                     depth=depth)
+    except Exception:
+        return None
+    return data if status == 200 and data else None
+
+
+#: 建连超时（秒）。比“读取超时”短得多：连不上就该立刻换下一家。
+_CONNECT_TIMEOUT = max(1.0, float(os.environ.get("YXZ_CONNECT_TIMEOUT", "4") or 4))
+#: 可达性探测结果缓存多久（秒）
+_REACH_TTL = 60.0
+_REACH_CACHE: dict = {}
+
+
+def _provider_host(name: str) -> str:
+    """该供应商的图片从哪个主机来（用于可达性探测）。"""
+    base = {"aixj": AIXJ_BASE, "yingke": YINGKE_BASE, "jojo": JOJO_BASE,
+            "minimax": MINIMAX_IMAGE_BASE}.get(name, "")
+    try:
+        from urllib.parse import urlsplit
+        return urlsplit(base).hostname or ""
+    except Exception:
+        return ""
+
+
+def _provider_reachable(name: str, connect_timeout: float = 2.0) -> bool:
+    """快速 TCP 可达性探测（结果缓存 60 s）。
+
+    供应商如果连 TCP 都建不起来（DNS 污染、出口被封），再去发 HTTP 请求只会
+    把整条链拖到超时。2 秒内连不上就跳过它，让下一家先上。探测结果缓存 60 秒，
+    避免每个请求都加一次探测开销。
+    """
+    host = _provider_host(name)
+    if not host:
+        return True
+    now = time.time()
+    cached = _REACH_CACHE.get(name)
+    if cached and now - cached[0] < _REACH_TTL:
+        return cached[1]
+    ok = False
+    try:
+        import socket
+        seen = set()
+        for info in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM):
+            sockaddr = info[4]
+            if sockaddr in seen:
+                continue
+            seen.add(sockaddr)
+            try:
+                with socket.create_connection(sockaddr, timeout=connect_timeout):
+                    ok = True
+                    break
+            except Exception:
+                continue
+    except Exception:
+        ok = False
+    _REACH_CACHE[name] = (now, ok)
+    return ok
+
+
 def _download_with_retry(url: str, ua: str = "", attempts: int = 3,
                          timeout: float = 30.0) -> Optional[bytes]:
     """Fetch a generated image, retrying a couple of times.
@@ -265,13 +339,13 @@ def _download_with_retry(url: str, ua: str = "", attempts: int = 3,
     last_error = ""
     for attempt in range(attempts):
         try:
-            req = urllib.request.Request(url, headers=headers)
             with _OutboundSlot(_DOWNLOAD_SEMAPHORE):
-                with urllib.request.urlopen(req, timeout=timeout) as r:
-                    data = r.read()
-            if data:
+                status, _, data = _open_http("GET", url, headers=headers,
+                                             connect_timeout=min(_CONNECT_TIMEOUT, timeout),
+                                             read_timeout=timeout)
+            if status == 200 and data:
                 return data
-            last_error = "empty body"
+            last_error = f"HTTP {status} empty body"
         except Exception as e:
             last_error = f"{type(e).__name__}: {e}"
         if attempt < attempts - 1:
@@ -320,6 +394,8 @@ def _provider_has_live_key(name: str) -> bool:
         return any(key not in _MINIMAX_DEAD_KEYS for key in MINIMAX_IMAGE_KEYS)
     if name == "jojo":
         return any(key not in _JOJO_DEAD_KEYS for key in JOJO_KEYS)
+    if name == "yingke":
+        return any(key not in _YINGKE_DEAD_KEYS or _YINGKE_UNTIL.get(key, float("inf")) <= time.monotonic() for key in YINGKE_IMAGE_KEYS)
     return True
 
 
@@ -790,7 +866,129 @@ def _make_local_fallback():
     return sd_client
 
 
-def _try_minimax_image(prompts, size, sid=None):
+
+_YINGKE_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36"
+
+
+def _yingke_turn_order():
+    """Reserve one starting slot per prompt, including concurrent batches."""
+    global _yingke_turn
+    with _KEYS_LOCK:
+        now = time.monotonic()
+        for key, until in list(_YINGKE_UNTIL.items()):
+            if until <= now:
+                _YINGKE_DEAD_KEYS.discard(key)
+                del _YINGKE_UNTIL[key]
+        keys = [key for key in YINGKE_IMAGE_KEYS if key not in _YINGKE_DEAD_KEYS]
+        if not keys:
+            return []
+        start = _yingke_turn % len(keys)
+        _yingke_turn += 1
+        return keys[start:] + keys[:start]
+
+
+def _yingke_image_call(prompt, *, n=1, size="1024x1024", model=None,
+                       timeout=200, sid=None) -> Optional[List[bytes]]:
+    """映刻网关 /images/generations（OpenAI 兼容）。
+
+    响应里 data[0].url 指向 img.hfhfghfg.xyz（会 307 到带签名的地址）。
+    这台机器上该域名有多个 A 记录，其中一个是超时的，所以下载走
+    _download_with_retry（内部会换 IP 再试）。
+    """
+    if not YINGKE_IMAGE_KEYS:
+        return None
+    use_model = model or YINGKE_IMAGE_MODEL
+    body = {"model": use_model, "prompt": prompt, "n": n, "size": size}
+    data = json.dumps(body).encode("utf-8")
+    for key in _yingke_turn_order():
+        if key in _YINGKE_DEAD_KEYS:
+            continue
+        try:
+            req = urllib.request.Request(
+                YINGKE_BASE + "/images/generations",
+                data=data, method="POST",
+                headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                payload = json.loads(r.read().decode("utf-8", "ignore"))
+        except urllib.error.HTTPError as e:
+            err = ""
+            try:
+                err = e.read().decode("utf-8", "ignore")
+            except Exception:
+                pass
+            low = err.lower()
+            if e.code in (401, 403, 402, 429) or ("invalid" in low and "key" in low):
+                with _KEYS_LOCK:
+                    _YINGKE_DEAD_KEYS.add(key)
+                    _YINGKE_UNTIL[key] = time.monotonic() + (45 if e.code == 429 else 900)
+                _report_key_dead("yingke", "quota" if e.code in (429, 402) else "auth", f"HTTP {e.code}")
+            print(f"[yingke] HTTP {e.code}", flush=True)
+            continue
+        except Exception as e:
+            print(f"[yingke] {type(e).__name__}: {str(e)[:160]}", flush=True)
+            continue
+
+        out = []
+        for item in payload.get("data") or []:
+            url = item.get("url")
+            b64 = item.get("b64_json")
+            if b64:
+                try:
+                    out.append(base64.b64decode(b64))
+                    continue
+                except Exception:
+                    pass
+            if url:
+                blob = _download_with_retry(url, ua=_YINGKE_UA)
+                if blob is not None:
+                    out.append(blob)
+        if out:
+            _report_provider("yingke", "ok")
+            return out
+        print("[yingke] response had no images", flush=True)
+    return None
+
+
+def _legacy_try_yingke_image(prompts, size, sid=None, on_image=None):
+    """4 张并发走映刻网关；一张好一张就先回调落盘。"""
+    if not YINGKE_IMAGE_KEYS:
+        return None
+    n_total = len(prompts)
+    t0 = time.time()
+    print(f"[api_image] trying yingke image ({n_total} prompts, model={YINGKE_IMAGE_MODEL})", flush=True)
+    from concurrent.futures import ThreadPoolExecutor
+
+    def one(idx_p):
+        i, p = idx_p
+        if sid:
+            _pg.Progress(sid, "previews").emit(
+                f"yingke-{i+1}/{n_total}", int(i / n_total * 90),
+                f"正在生成第 {i+1}/{n_total} 张预览…")
+        res = _yingke_image_call(p, n=1, size=size, sid=sid)
+        if not res and YINGKE_IMAGE_MODEL != YINGKE_IMAGE_FALLBACK_MODEL:
+            print(f"[api_image] yingke {YINGKE_IMAGE_MODEL} failed, trying {YINGKE_IMAGE_FALLBACK_MODEL}", flush=True)
+            res = _yingke_image_call(p, n=1, size=size, sid=sid, model=YINGKE_IMAGE_FALLBACK_MODEL)
+        if not res:
+            return (None, f"yingke#fail{i+1}")
+        if on_image:
+            try:
+                on_image(i, res[0], f"yingke#{i+1}")
+            except Exception as exc:  # noqa: BLE001
+                print(f"[api_image] on_image failed: {exc}")
+        return (res[0], f"yingke#{i+1}")
+
+    with ThreadPoolExecutor(max_workers=min(4, n_total)) as ex:
+        results = list(ex.map(one, enumerate(prompts)))
+    n_ok = sum(1 for b, _ in results if b is not None)
+    if n_ok == 0:
+        print(f"[api_image] yingke ALL FAILED (+{time.time()-t0:.1f}s)", flush=True)
+        return None
+    print(f"[api_image] yingke done ({n_ok}/{n_total}) (+{time.time()-t0:.1f}s)", flush=True)
+    return results
+
+
+def _legacy_try_minimax_image(prompts, size, sid=None, on_image=None):
     """Generate N preview images via MiniMax (concurrently).
 
     Per-prompt behavior: try every key. If all keys fail for a given prompt,
@@ -814,6 +1012,12 @@ def _try_minimax_image(prompts, size, sid=None):
         res = _minimax_image_call(p, n=1, size=size, timeout=150, sid=sid)
         if not res:
             return (None, f"minimax#fail{i+1}")
+        # 这张一出来就交给调用方落盘：用户不用等四张全好才看到东西。
+        if on_image:
+            try:
+                on_image(i, res[0], f"minimax#{i+1}")
+            except Exception as exc:  # noqa: BLE001 - 回调失败不能拖垮出图
+                print(f"[api_image] on_image failed: {exc}")
         return (res[0], f"minimax#{i+1}")
 
     with ThreadPoolExecutor(max_workers=min(4, n_total)) as ex:
@@ -828,7 +1032,7 @@ def _try_minimax_image(prompts, size, sid=None):
         print(f"[api_image] minimax all done (+{time.time()-t0:.1f}s)")
     return results
 
-def _try_aixj_image(prompts, size, sid=None, deadline=None):
+def _legacy_try_aixj_image(prompts, size, sid=None, deadline=None, on_image=None):
     """Generate N preview images via AIXJ (primary), concurrently.
 
     Each prompt is an independent request, so they run in parallel to keep
@@ -865,8 +1069,19 @@ def _try_aixj_image(prompts, size, sid=None, deadline=None):
                 return (None, f"aixj#fail{i+1}")
             print(f"[api_image] aixj prompt {i+1} failed, retrying once")
             res = _aixj_image_call(p, n=1, size=size, timeout=150, sid=sid)
+            if not res and AIXJ_IMAGE_MODEL != AIXJ_IMAGE_FALLBACK_MODEL:
+                # 免费模型不通时回落付费模型，至少这一次能把图给出去。
+                print(f"[api_image] aixj {AIXJ_IMAGE_MODEL} failed, falling back to {AIXJ_IMAGE_FALLBACK_MODEL}")
+                res = _aixj_image_call(p, n=1, size=size, timeout=150, sid=sid,
+                                       model=AIXJ_IMAGE_FALLBACK_MODEL)
         if not res:
             return (None, f"aixj#fail{i+1}")
+        # 同 minimax：一张好一张就先交出去落盘。
+        if on_image:
+            try:
+                on_image(i, res[0], f"aixj#{i+1}")
+            except Exception as exc:  # noqa: BLE001
+                print(f"[api_image] on_image failed: {exc}")
         return (res[0], f"aixj#{i+1}")
 
     with ThreadPoolExecutor(max_workers=min(4, n_total)) as ex:
@@ -884,7 +1099,7 @@ def _try_aixj_image(prompts, size, sid=None, deadline=None):
     return results
 
 
-def _try_jojo_image(prompts, size, sid=None):
+def _legacy_try_jojo_image(prompts, size, sid=None):
     """Generate N preview images via jojo, one after the other.
 
     jojo is the last cloud backup: its key usually runs out of quota, and
@@ -909,6 +1124,126 @@ def _try_jojo_image(prompts, size, sid=None):
         return None
     return results
 
+# --- 统一出图适配器（P1） ---------------------------------------------------
+# 四家的差异只在这里描述（单张策略/是否并发）；并发、进度、单张先回调、标签、
+# 失败统计统一在 _try_provider_image()。回滚开关：YXZ_IMAGE_LEGACY=1 时走
+# 旧的 _legacy_try_* 实现（同一批 mock 下新旧双跑对比见 test_p1_image_adapter.py）。
+
+
+def _try_provider_image(name: str, prompts, *, size="1024x1024", sid=None,
+                        on_image=None, deadline=None):
+    """统一出图执行器：并发/串行、进度、单张先回调、标签、失败统计。"""
+    keyed = _PROVIDER_KEYED.get(name)
+    if keyed is None or not keyed():
+        return None
+    n_total = len(prompts)
+    t0 = time.time()
+    print(f"[api_image] trying {name} image ({n_total} prompts)", flush=True)
+
+    def one(idx_p):
+        i, p = idx_p
+        if sid:
+            _pg.Progress(sid, "previews").emit(
+                f"{name}-{i+1}/{n_total}", int(i / n_total * 90),
+                f"正在生成第 {i+1}/{n_total} 张预览…")
+        res = _provider_one_image(name, p, size=size, sid=sid, deadline=deadline)
+        if not res:
+            return (None, f"{name}#fail{i+1}")
+        if on_image:
+            try:
+                on_image(i, res[0], f"{name}#{i+1}")
+            except Exception as exc:  # noqa: BLE001 - 回调失败不能拖垮出图
+                print(f"[api_image] on_image failed: {exc}")
+        return (res[0], f"{name}#{i+1}")
+
+    if _PROVIDER_PARALLEL.get(name, True) and n_total > 1:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=min(4, n_total)) as pool:
+            results = list(pool.map(one, enumerate(prompts)))
+    else:
+        results = [one(item) for item in enumerate(prompts)]
+
+    n_ok = sum(1 for blob, _ in results if blob is not None)
+    if n_ok == 0:
+        print(f"[api_image] {name} ALL FAILED (+{time.time()-t0:.1f}s)", flush=True)
+        if name == "aixj" and sid:
+            _pg.Progress(sid, "previews").emit("aixj-dead", 90, "出图服务暂时不可用，正在换一种方式…")
+        return None
+    if n_ok < n_total:
+        print(f"[api_image] {name} partial ({n_ok}/{n_total}) (+{time.time()-t0:.1f}s)", flush=True)
+    else:
+        print(f"[api_image] {name} all done (+{time.time()-t0:.1f}s)", flush=True)
+    return results
+
+
+def _provider_one_image(name: str, prompt: str, *, size: str, sid=None, deadline=None):
+    """按供应商的单张出图策略调用底层 _*_image_call，返回字节列表或 None。"""
+    if name == "yingke":
+        res = _yingke_image_call(prompt, n=1, size=size, sid=sid)
+        if not res and YINGKE_IMAGE_MODEL != YINGKE_IMAGE_FALLBACK_MODEL:
+            print(f"[api_image] yingke {YINGKE_IMAGE_MODEL} failed, trying {YINGKE_IMAGE_FALLBACK_MODEL}", flush=True)
+            res = _yingke_image_call(prompt, n=1, size=size, sid=sid, model=YINGKE_IMAGE_FALLBACK_MODEL)
+        return res
+    if name == "minimax":
+        return _minimax_image_call(prompt, n=1, size=size, timeout=150, sid=sid)
+    if name == "aixj":
+        res = _aixj_image_call(prompt, n=1, size=size, timeout=150, sid=sid)
+        if not res:
+            # 这把 key 可能在批次进行中耗尽了额度；再试只会重复同样的错误。
+            if not _provider_has_live_key("aixj"):
+                return None
+            if deadline is not None and time.time() >= deadline:
+                return None
+            res = _aixj_image_call(prompt, n=1, size=size, timeout=150, sid=sid)
+            if not res and AIXJ_IMAGE_MODEL != AIXJ_IMAGE_FALLBACK_MODEL:
+                print(f"[api_image] aixj {AIXJ_IMAGE_MODEL} failed, falling back to {AIXJ_IMAGE_FALLBACK_MODEL}")
+                res = _aixj_image_call(prompt, n=1, size=size, timeout=150, sid=sid,
+                                       model=AIXJ_IMAGE_FALLBACK_MODEL)
+        return res
+    if name == "jojo":
+        return _jojo_call(prompt, n=1, size=size, timeout=60, sid=sid)
+    return None
+
+
+#: 哪些供应商的请求并发发出（jojo 是最后一家，串行即可，也是旧行为）
+_PROVIDER_PARALLEL = {"yingke": True, "minimax": True, "aixj": True, "jojo": False}
+#: 各家的 key 是否存在（供 _try_provider_image 前置判断）
+_PROVIDER_KEYED = {
+    "yingke": lambda: bool(YINGKE_IMAGE_KEYS),
+    "minimax": lambda: bool(MINIMAX_IMAGE_KEYS),
+    "aixj": lambda: bool(AIXJ_IMAGE_KEYS),
+    "jojo": lambda: bool(JOJO_KEYS),
+}
+
+
+def _use_legacy_image_adapter() -> bool:
+    return os.environ.get("YXZ_IMAGE_LEGACY", "").strip().lower() in ("1", "true", "yes")
+
+
+def _try_yingke_image(prompts, size, sid=None, on_image=None):
+    """兼容入口：默认统一适配器；YXZ_IMAGE_LEGACY=1 回到旧实现。"""
+    if _use_legacy_image_adapter():
+        return _legacy_try_yingke_image(prompts, size, sid=sid, on_image=on_image)
+    return _try_provider_image("yingke", prompts, size=size, sid=sid, on_image=on_image)
+
+
+def _try_minimax_image(prompts, size, sid=None, on_image=None):
+    if _use_legacy_image_adapter():
+        return _legacy_try_minimax_image(prompts, size, sid=sid, on_image=on_image)
+    return _try_provider_image("minimax", prompts, size=size, sid=sid, on_image=on_image)
+
+
+def _try_aixj_image(prompts, size, sid=None, deadline=None, on_image=None):
+    if _use_legacy_image_adapter():
+        return _legacy_try_aixj_image(prompts, size, sid=sid, deadline=deadline, on_image=on_image)
+    return _try_provider_image("aixj", prompts, size=size, sid=sid, on_image=on_image, deadline=deadline)
+
+
+def _try_jojo_image(prompts, size, sid=None):
+    if _use_legacy_image_adapter():
+        return _legacy_try_jojo_image(prompts, size, sid=sid)
+    return _try_provider_image("jojo", prompts, size=size, sid=sid)
+
 
 def _merge_slots(items, new_items, prefix):
     """Fill None slots in ``items`` (same prompt order) from ``new_items``.
@@ -929,31 +1264,44 @@ def _merge_slots(items, new_items, prefix):
 
 
 def _provider_chain(prefer: str) -> list:
-    """The order in which the image services are tried.
+    """出图服务的尝试顺序（主通道失败再试下一家）。
 
-    ``prefer`` may name one service explicitly; "auto" (the default the
-    chat uses) follows the order the operator configured.  The first
-    service that is configured and healthy wins, the rest are the automatic
-    backup -- the visitor never has to pick a model.
-
-    The default primary is AIXJ (gpt-image-2): the product renders it makes
-    are markedly better, and the four prompts are sent in parallel so the
-    wait is roughly the same as one call.  MiniMax is the backup -- it has
-    two keys and answers in seconds -- and jojo / local-sd are the last
-    resorts.  Set ``YXZ_IMAGE_PRIMARY`` to change the order.
+    ``prefer`` 为具体供应商名时它排第一；"auto"（对话默认）按设置里配置的
+    顺序来；都没配就用默认 ``minimax → yingke → aixj → jojo``，最后以 local
+    兜底。``YXZ_IMAGE_PRIMARY`` 只在完全没有配置顺序时决定第一顺位。
     """
     primary = (os.environ.get("YXZ_IMAGE_PRIMARY", "") or "").strip().lower()
-    if primary not in ("aixj", "minimax", "jojo"):
-        primary = "aixj"
+    if primary not in ("aixj", "minimax", "jojo", "yingke"):
+        primary = "minimax"
 
-    if prefer in ("auto", "api", "image", "online", ""):
-        order = [primary]
-    elif prefer in ("aixj", "minimax", "jojo"):
-        order = [prefer]
+    prefer_norm = (prefer or "").strip().lower()
+    if prefer_norm in ("auto", "api", "image", "online"):
+        prefer_norm = ""
+    if prefer_norm not in ("aixj", "minimax", "jojo", "yingke"):
+        prefer_norm = ""
+
+    # 用户在设置里配的链优先（providers.json -> chains.image）。
+    try:
+        import provider_config as _pc
+        configured = list(_pc.chain_for("image") or [])
+    except Exception:
+        configured = []
+
+    if prefer_norm:
+        order = [prefer_norm] + [name for name in configured if name != prefer_norm]
+    elif configured:
+        order = list(configured)
     else:
         order = [primary]
 
-    for name in ("minimax", "aixj", "jojo"):
+    # 去重（配置里手写的重复项不应让同一家被调两次）。
+    seen: list = []
+    for name in order:
+        if name and name not in seen:
+            seen.append(name)
+    order = seen
+
+    for name in ("minimax", "yingke", "aixj", "jojo"):
         if name not in order:
             order.append(name)
     order.append("local")
@@ -961,18 +1309,22 @@ def _provider_chain(prefer: str) -> list:
 
 
 def generate_previews(prompts, *, prefer="auto", size="1024x1024", sid=None,
-                      budget_s: float = 240.0):
+                      budget_s: float = 240.0, on_image=None):
     """Generate previews by walking the provider chain.
 
     Every service in the chain gets its turn; a service that fails (or only
     answers for some of the pictures) hands the missing slots to the next
     one.  Returns ``(source_label, [(png_bytes or None, tag), ...])``.
+
+    ``on_image(index, blob, tag)`` 会在**每张**图生成好的瞬间被调用一次：
+    调用方可以立刻落盘并通知前端，用户不用等四张全好才看到东西。
     """
     items = []
     deadline = time.time() + max(30.0, float(budget_s or 240.0))
     chain = _provider_chain(prefer)
     labels = {"aixj": "aixj-image", "minimax": "minimax-image",
-              "jojo": "jojo-image", "local": "sd-local"}
+              "yingke": "yingke-image", "jojo": "jojo-image",
+              "local": "sd-local"}
 
     for name in chain:
         if name == "local":
@@ -991,11 +1343,17 @@ def generate_previews(prompts, *, prefer="auto", size="1024x1024", sid=None,
         if not _provider_has_live_key(name):
             print(f"[api_image] {name} has no usable key left, skipping it")
             continue
+        if not _provider_reachable(name):
+            print(f"[api_image] {name} is not reachable (TCP connect failed), skipping it")
+            _report_provider(name, "network", "tcp unreachable")
+            continue
 
-        if name == "aixj":
-            m = _try_aixj_image(prompts, size, sid=sid, deadline=deadline)
+        if name == "yingke":
+            m = _try_yingke_image(prompts, size, sid=sid, on_image=on_image)
+        elif name == "aixj":
+            m = _try_aixj_image(prompts, size, sid=sid, deadline=deadline, on_image=on_image)
         elif name == "minimax":
-            m = _try_minimax_image(prompts, size, sid=sid)
+            m = _try_minimax_image(prompts, size, sid=sid, on_image=on_image)
         else:
             m = _try_jojo_image(prompts, size, sid=sid)
 

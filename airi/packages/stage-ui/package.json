@@ -18,6 +18,8 @@
   "exports": {
     ".": "./src/components/index.ts",
     "./components/scenarios/settings/model-settings": "./src/components/scenarios/settings/model-settings/index.ts",
+    "./stores/workspace": "./src/stores/workspace/index.ts",
+    "./assets/yxz": "./src/assets/yxz/index.ts",
     "./components/scenes": "./src/components/scenes/index.ts",
     "./components/*": "./src/components/*.ts",
     "./components": "./src/components/index.ts",

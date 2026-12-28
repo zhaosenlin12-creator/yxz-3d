@@ -21,13 +21,9 @@ export type DisplayModel
   = | DisplayModelFile
     | DisplayModelURL
 
-const presetLive2dProUrl = new URL('../assets/live2d/models/hiyori_pro_zh.zip', import.meta.url).href
-const presetLive2dFreeUrl = new URL('../assets/live2d/models/hiyori_free_zh.zip', import.meta.url).href
-const presetLive2dPreview = new URL('../assets/live2d/models/hiyori/preview.png', import.meta.url).href
-const presetVrmAvatarAUrl = new URL('../assets/vrm/models/AvatarSample-A/AvatarSample_A.vrm', import.meta.url).href
-const presetVrmAvatarAPreview = new URL('../assets/vrm/models/AvatarSample-A/preview.png', import.meta.url).href
-const presetVrmAvatarBUrl = new URL('../assets/vrm/models/AvatarSample-B/AvatarSample_B.vrm', import.meta.url).href
-const presetVrmAvatarBPreview = new URL('../assets/vrm/models/AvatarSample-B/preview.png', import.meta.url).href
+// NOTICE: 上游的 Live2D 示例角色（hiyori，44 MB）和样例 VRM 一样，不是这个产品的角色，
+// 也不在任何可达界面上出现（换角色在 /settings/characters，而 v2 界面没有入口）。
+// 保留产品自己的 2D 精灵；需要别的角色时再引入。
 const presetYXZImageUrl = yxzCharacter.poses.frontWave.image
 
 export interface DisplayModelFile {
@@ -52,10 +48,6 @@ export interface DisplayModelURL {
 
 const displayModelsPresets: DisplayModel[] = [
   { id: 'preset-yxz', format: DisplayModelFormat.Image, type: 'url', url: presetYXZImageUrl, name: '宜小智', previewImage: presetYXZImageUrl, importedAt: 1733113886841 },
-  { id: 'preset-live2d-1', format: DisplayModelFormat.Live2dZip, type: 'url', url: presetLive2dProUrl, name: 'Hiyori (Pro)', previewImage: presetLive2dPreview, importedAt: 1733113886840 },
-  { id: 'preset-live2d-2', format: DisplayModelFormat.Live2dZip, type: 'url', url: presetLive2dFreeUrl, name: 'Hiyori (Free)', previewImage: presetLive2dPreview, importedAt: 1733113886840 },
-  { id: 'preset-vrm-1', format: DisplayModelFormat.VRM, type: 'url', url: presetVrmAvatarAUrl, name: 'AvatarSample_A', previewImage: presetVrmAvatarAPreview, importedAt: 1733113886840 },
-  { id: 'preset-vrm-2', format: DisplayModelFormat.VRM, type: 'url', url: presetVrmAvatarBUrl, name: 'AvatarSample_B', previewImage: presetVrmAvatarBPreview, importedAt: 1733113886840 },
 ]
 
 export const useDisplayModelsStore = defineStore('display-models', () => {

@@ -69,7 +69,14 @@ import { createWebSpeechAPIProvider } from './providers/web-speech-api'
  * the 宜小智 backend lives.
  */
 function getEdgeTtsBaseUrl(): string {
-  const raw = (import.meta.env.VITE_CARTOON_PRINT_API || 'http://127.0.0.1:8000').replace(TRAILING_SLASH_RE, '')
+  const env = import.meta.env.VITE_CARTOON_PRINT_API
+  // Nothing configured means "same origin": the packaged backend picks a random
+  // port and serves this page itself, so a compiled-in loopback address would
+  // point at nothing.  See getYXZPrintApiBase() for the same reasoning.
+  if (!env)
+    return ''
+
+  const raw = String(env).replace(TRAILING_SLASH_RE, '')
   // Same story as the 3D preview: from another computer on the network the
   // configured loopback address points at the visitor's own machine, so the
   // speech pack is asked for through the frontend's own /api proxy.
@@ -571,6 +578,12 @@ export const useProvidersStore = defineStore('providers', () => {
           }
           return configuredBase
         })()
+        // NOTICE: baseUrl 为空不是「不用 base」。打包版里 getEdgeTtsBaseUrl() 返回空串
+        // （前后端同源、端口随机），而 @xsai/generate-speech 会对 baseURL 直接
+        // new URL(...) —— 空串会抛 "Failed to construct 'URL': Invalid base URL"，
+        // 表现就是「回复完全没声音」，而且只在打包版出现。
+        // 所以这里把空值落成同源地址。
+        const absoluteBase = baseUrl || (typeof window !== 'undefined' ? window.location.origin : '')
         const defaultVoice = typeof config.voice === 'string' && config.voice.trim()
           ? config.voice.trim()
           : 'zh-CN-XiaoxiaoNeural'
@@ -581,7 +594,7 @@ export const useProvidersStore = defineStore('providers', () => {
         const provider: SpeechProvider = {
           speech: (model: string) => ({
             apiKey: '',
-            baseURL: `${baseUrl}/`,
+            baseURL: `${absoluteBase}/`,
             model,
             fetch: async (_input: RequestInfo | URL, init?: RequestInit) => {
               const rawBody = typeof init?.body === 'string' && init.body.length > 0 ? init.body : undefined
@@ -593,7 +606,7 @@ export const useProvidersStore = defineStore('providers', () => {
                 ? parsed.voice.trim()
                 : defaultVoice
 
-              const response = await fetch(`${baseUrl}/api/tts/edge`, {
+              const response = await fetch(`${absoluteBase}/api/tts/edge`, {
                 method: 'POST',
                 headers: { 'content-type': 'application/json' },
                 body: JSON.stringify({ text, voice, rate, pitch, volume }),
@@ -628,9 +641,11 @@ export const useProvidersStore = defineStore('providers', () => {
           },
         ],
         listVoices: async (config) => {
-          const baseUrl = typeof config.baseUrl === 'string' && config.baseUrl.trim()
+          // 同上：空 baseUrl 在打包版里意味着「同源」，不能拼成 /api/...
+          const baseUrl = (typeof config.baseUrl === 'string' && config.baseUrl.trim()
             ? config.baseUrl.trim().replace(TRAILING_SLASH_RE, '')
-            : getEdgeTtsBaseUrl()
+            : getEdgeTtsBaseUrl())
+            || (typeof window !== 'undefined' ? window.location.origin : '')
           const response = await fetch(`${baseUrl}/api/tts/edge/voices`)
           if (!response.ok)
             throw new Error(`Edge 语音包不可用（HTTP ${response.status}）`)

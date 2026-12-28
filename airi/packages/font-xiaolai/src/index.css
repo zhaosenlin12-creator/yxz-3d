@@ -1,7 +1,16 @@
-/* Xiaolai SC Regular */
+/* Xiaolai SC Regular -- GB2312 + Latin subset, woff2.
+ *
+ * NOTICE: the shipped file used to be the full 21 MB TrueType face, loaded on
+ * the entry CSS. It is a decorative font for a Chinese UI, so the whole CJK
+ * block is wasted bytes: the GB2312 subset (7,445 chars) covers the interface,
+ * student names and card text, and anything rarer falls back to the system
+ * Chinese font -- still readable, just not this face.
+ *
+ * Regenerate with `scripts/subset-fonts.ps1` (same command for both fonts).
+ */
 @font-face {
   font-family: 'Xiaolai SC';
   font-style: normal;
   font-display: swap;
-  src: url(./files/XiaolaiSC-Regular.ttf) format('truetype');
+  src: url(./files/XiaolaiSC-Regular.woff2) format('woff2');
 }

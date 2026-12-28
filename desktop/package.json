@@ -1,0 +1,105 @@
+{
+  "name": "yxz-workstation",
+  "productName": "宜小智",
+  "version": "1.1.0",
+  "private": true,
+  "description": "宜小智桌面版：对话 → 设计预览 → 3D 模型 / 激光切割卡片",
+  "main": "main.js",
+  "author": "YXZ",
+  "license": "UNLICENSED",
+  "scripts": {
+    "start": "electron .",
+    "dev": "set YXZ_DEV=1&& electron .",
+    "dist": "electron-builder --win nsis"
+  },
+  "devDependencies": {
+    "electron": "^32.2.0",
+    "electron-builder": "^25.1.8",
+    "rcedit": "4.0.1"
+  },
+  "build": {
+    "appId": "cn.yxz.workstation",
+    "productName": "宜小智",
+    "electronLanguages": [
+      "zh-CN",
+      "en-US"
+    ],
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "afterPack": "after-pack.js",
+    "icon": "build/icon.ico",
+    "files": [
+      "main.js",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../presets/models",
+        "to": "presets/models",
+        "filter": [
+          "**/*.glb",
+          "**/*.stl",
+          "**/thumb.png"
+        ]
+      },
+      {
+        "from": "../cartoon-print-studio/models/asr/faster-whisper-small",
+        "to": "models/asr/faster-whisper-small",
+        "filter": [
+          "*.bin",
+          "*.json",
+          "*.txt"
+        ]
+      },
+      {
+        "from": "../cartoon-print-studio/models/asr/faster-whisper-base",
+        "to": "models/asr/faster-whisper-base",
+        "filter": [
+          "*.bin",
+          "*.json",
+          "*.txt"
+        ]
+      },
+      {
+        "from": "build/icon.ico",
+        "to": "icon.ico"
+      },
+      {
+        "from": "dist/yxz-backend",
+        "to": "backend"
+      },
+      {
+        "from": "../airi/apps/stage-web/dist",
+        "to": "web"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "artifactName": "Yixiaozhi-Setup-${version}.exe",
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "guid": "cn.yxz.workstation.desktop",
+      "deleteAppDataOnUninstall": false,
+      "createDesktopShortcut": true,
+      "shortcutName": "宜小智",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerHeaderIcon": "build/icon.ico",
+      "artifactName": "Yixiaozhi-Setup-${version}.exe"
+    }
+  }
+}

@@ -1,7 +1,12 @@
-/* cjkfonts_allseto_v1.11 */
+/* cjkfonts AllSeto -- GB2312 + Latin subset, woff2.
+ *
+ * NOTICE: was the full 30 MB TrueType face on the entry CSS. GB2312 covers the
+ * interface and card text; rarer glyphs fall back to the system Chinese font.
+ * Regenerate with `scripts/subset-fonts.ps1`.
+ */
 @font-face {
   font-family: 'cjkfonts AllSeto';
   font-style: normal;
   font-display: swap;
-  src: url(./files/cjkFonts_allseto_v1.11.ttf) format('truetype');
+  src: url(./files/cjkFonts_allseto_v1.11.woff2) format('woff2');
 }

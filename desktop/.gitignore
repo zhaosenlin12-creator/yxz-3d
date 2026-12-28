@@ -1,0 +1,7 @@
+node_modules/
+dist/
+/build/*
+!/build/icon.ico
+!/build/icon.png
+release/
+*.log

@@ -11,7 +11,9 @@ by line label so a deepseek/aixj/jojo key is never sent to MiniMax:
   deepseek-key / deepseek api             -> DeepSeek
 """
 from __future__ import annotations
-import json, os, re, time, urllib.request, urllib.error
+import json, os, re, threading, time, urllib.request, urllib.error
+
+import keys_store
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
@@ -70,95 +72,28 @@ AIXJ_LLM_ENDPOINTS = ["https://aixj.vip/v1/chat/completions"]
 AIXJ_LLM_KEYS: List[str] = []
 AIXJ_VISION_MODELS = ("gpt-5.4-mini", "gpt-5.2")
 
-# Prefer <install>/keys.txt, fall back to ~/Desktop/key.txt (Windows convenience)
-_ROOT = os.environ.get("CARTOON_ROOT") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-_KEYFILE = (
-    os.path.join(_ROOT, "keys.txt")
-    if os.path.isfile(os.path.join(_ROOT, "keys.txt"))
-    else os.path.expanduser(r"~\Desktop\key.txt")
-)
+# Key loading lives in keys_store now: three modules used to walk the same file
+# with slightly different rules, so a key could be visible to one of them and
+# invisible to another.  reload_keys() is the only way in, and it is safe to
+# call while requests are in flight.
+_KEYS_LOCK = threading.Lock()
 
 
-def _classify_keys_from_file():
-    """Parse keys.txt and fill MINIMAX_API_KEYS / DEEPSEEK_API_KEYS by label.
-
-    Labels understood (case-insensitive, supports ':' or '：'):
-      minimax* / sk-cp-...            -> MiniMax
-      deepseek*                       -> DeepSeek
-    Keys without a label that look like sk-cp- go to MiniMax as before.
-    Labels that mark an image provider (contains 'image' / '生图') are
-    skipped: an image key must never be sent to a chat endpoint.
-    """
-    if not os.path.isfile(_KEYFILE):
-        return
-    try:
-        with open(_KEYFILE, "r", encoding="utf-8") as f:
-            lines = f.read().splitlines()
-    except Exception:
-        return
-    for line in lines:
-        low = line.lower().strip()
-        if not low.startswith("sk-") and not any(
-                tag in low for tag in ("minimax", "deepseek")):
-            continue
-        key = None
-        if ":" in line or "：" in line:
-            parts = re.split(r"[:：]\s*", line, maxsplit=1)
-            if len(parts) == 2 and parts[1].strip().startswith("sk-"):
-                key = parts[1].strip()
-                label = parts[0].lower()
-        elif line.strip().startswith("sk-"):
-            key = line.strip()
-            label = ""
-        if not key:
-            continue
-        # 生图 provider 的 key（aixj / minimax-image / jojo-image …）绝不能
-        # 发到对话端点，否则只会拿到 1004/401 白跑一次。
-        if "image" in label or "生图" in label:
-            continue
-        if "deepseek" in (label or "") or (not label and key.startswith("sk-f")):
-            if key not in DEEPSEEK_API_KEYS:
-                DEEPSEEK_API_KEYS.append(key)
-        elif "aixj" in (label or "") and "image" not in (label or ""):
-            # AIXJ text key: used for picture understanding, never for images.
-            if key not in AIXJ_LLM_KEYS:
-                AIXJ_LLM_KEYS.append(key)
-        elif "minimax" in (label or "") or key.startswith("sk-cp-"):
-            if key not in MINIMAX_API_KEYS:
-                MINIMAX_API_KEYS.append(key)
+def reload_keys() -> dict:
+    """Re-read every configured key without restarting the backend."""
+    snapshot = keys_store.load()
+    with _KEYS_LOCK:
+        MINIMAX_API_KEYS[:] = snapshot.chat_minimax
+        DEEPSEEK_API_KEYS[:] = snapshot.chat_deepseek
+        AIXJ_LLM_KEYS[:] = snapshot.chat_aixj
+    return {
+        "minimax": len(MINIMAX_API_KEYS),
+        "deepseek": len(DEEPSEEK_API_KEYS),
+        "aixj": len(AIXJ_LLM_KEYS),
+    }
 
 
-def _classify_keys_from_codex_env():
-    """Pick up the aixj keys the desktop tooling keeps outside the project.
-
-    ``~/.codex/secrets/aixj.env`` holds the account's real aixj keys.  The
-    copy in keys.txt can fall behind (rotated on the provider side), so this
-    is the safety net that keeps picture understanding working.
-    """
-    path = os.path.expanduser(r"~\.codex\secrets\aixj.env")
-    if not os.path.isfile(path):
-        return
-    try:
-        with open(path, "r", encoding="utf-8") as handle:
-            lines = handle.read().splitlines()
-    except Exception:
-        return
-    for line in lines:
-        name, _, value = line.strip().partition("=")
-        key = value.strip()
-        if not key.startswith("sk-"):
-            continue
-        if name.strip() == "AIXJ_API_KEY":
-            if key not in AIXJ_LLM_KEYS:
-                AIXJ_LLM_KEYS.append(key)
-
-
-_classify_keys_from_file()
-_classify_keys_from_codex_env()
-
-# Strip empties
-MINIMAX_API_KEYS = [k for k in MINIMAX_API_KEYS if k]
-DEEPSEEK_API_KEYS = [k for k in DEEPSEEK_API_KEYS if k]
+reload_keys()
 
 
 def _call_openai_style(url, body, key, timeout, deadline=None):
@@ -321,9 +256,19 @@ def _deepseek_call(prompt, *, model=DEEPSEEK_MODEL, timeout=20, deadline=None,
 
 def llm_call(prompt, *, timeout=30, deadline=None, max_retries=1, system=None,
               max_tokens=DEFAULT_MAX_TOKENS):
-    """Try MiniMax -> DeepSeek. Returns (text, provider) or (None, None)."""
+    """Try the provider the visitor chose -> MiniMax -> DeepSeek.
+
+    The chosen provider goes first because that is the whole point of the
+    settings page: someone who picked 智谱 and paid for it should not silently be
+    billed on MiniMax as well.  The hand-integrated chain stays behind it, so a
+    provider that is down still leaves the app usable.
+    """
     if deadline is None:
         deadline = time.time() + max(timeout, 1) * 2 + 5
+    selected = _call_selected_chat(prompt, timeout=timeout, deadline=deadline,
+                                   system=system, max_tokens=max_tokens)
+    if selected:
+        return selected
     t0 = time.time()
     if MINIMAX_API_KEYS:
         reply = _minimax_call(prompt, max_retries=max_retries, timeout=timeout, deadline=deadline,
@@ -337,6 +282,77 @@ def llm_call(prompt, *, timeout=30, deadline=None, max_retries=1, system=None,
         if reply:
             return reply, "DeepSeek"
     return None, None
+
+
+# --- Providers the visitor chose in the settings page -----------------------
+# MiniMax / DeepSeek / AIXJ are hand-integrated above (per-key rotation, quota
+# cooldowns, the MiniMax v2 quirks).  Everything else in the catalogue speaks the
+# OpenAI wire format, so one adapter covers them -- but only when the visitor
+# picked it *and* a key exists, otherwise it would quietly take over from the
+# chain that works.
+_HAND_INTEGRATED = frozenset({"minimax", "deepseek", "aixj"})
+
+
+def selected_provider(capability: str = "chat"):
+    """Resolve the chosen provider to {id, baseUrl, model, keys} or None."""
+    try:
+        import keys_store
+        import provider_config
+        pick = provider_config.pick_for(capability)
+        if not pick or pick["provider"] in _HAND_INTEGRATED:
+            return None
+        label = pick.get("keyLabel") or ""
+        if not label:
+            return None
+        keys = keys_store.load().by_label.get(label.lower(), [])
+        usable = [key for key in keys if _key_usable(key)]
+        if not usable:
+            return None
+        base = (pick.get("baseUrl") or "").rstrip("/")
+        if not base:
+            return None
+        return {
+            "id": pick["provider"],
+            "baseUrl": base,
+            "model": pick.get("model") or "",
+            "keys": usable,
+        }
+    except Exception as exc:  # a broken config must never break chat
+        _debug(f"selected provider unavailable: {exc}")
+        return None
+
+
+def _call_selected_chat(prompt, *, timeout, deadline, system, max_tokens):
+    chosen = selected_provider("chat")
+    if not chosen:
+        return None
+    messages = []
+    if system:
+        messages.append({"role": "system", "content": system})
+    messages.append({"role": "user", "content": prompt})
+    body = {"model": chosen["model"], "messages": messages, "max_tokens": max_tokens}
+    for key in chosen["keys"]:
+        text = _call_openai_style(
+            chosen["baseUrl"] + "/chat/completions", body, key, timeout, deadline=deadline,
+        )
+        if text:
+            return text, chosen["id"]
+        _cool_down_key(key, _AUTH_COOLDOWN)
+    return None
+
+
+def _call_selected_vision(prompt: str, image_b64: str, *, timeout, deadline=None):
+    chosen = selected_provider("vision")
+    if not chosen:
+        return None
+    body = _vision_body(prompt, image_b64, chosen["model"])
+    for key in chosen["keys"]:
+        text = _call_openai_style(
+            chosen["baseUrl"] + "/chat/completions", body, key, timeout, deadline=deadline,
+        )
+        if text:
+            return text
+    return None
 
 
 def _vision_body(prompt: str, image_b64: str, model: str) -> dict:
@@ -384,14 +400,16 @@ def _aixj_vision_call(prompt, image_b64, *, timeout, deadline=None):
 def vision_chat(prompt: str, image_b64: str, *, timeout=20, deadline=None) -> Optional[str]:
     """Describe an image so the preview can follow the picture.
 
-    DeepSeek answers first because its chat model actually reads pictures.
-    AIXJ's text models are the backup.  When no provider can see the picture
-    the caller falls back to a plain description.
+    The provider chosen in the settings page answers first; then AIXJ's text
+    models; DeepSeek is last because picture support there depends on the
+    account.  When nobody can see the picture the caller falls back to a plain
+    description, so this returning None is a normal outcome, not an error.
     """
     if not image_b64:
         return None
 
-    for probe in (_deepseek_vision_call, _aixj_vision_call):
+    probes = (_call_selected_vision, _deepseek_vision_call, _aixj_vision_call)
+    for probe in probes:
         try:
             reply = probe(prompt, image_b64, timeout=timeout, deadline=deadline)
         except Exception:
@@ -404,14 +422,23 @@ def vision_chat(prompt: str, image_b64: str, *, timeout=20, deadline=None) -> Op
 
 
 def has_provider() -> bool:
-    return any(MINIMAX_API_KEYS) or any(DEEPSEEK_API_KEYS)
+    """True when any chat-capable provider is configured -- including a chosen
+    catalogue provider, which is the only one some visitors will ever set up."""
+    if any(MINIMAX_API_KEYS) or any(DEEPSEEK_API_KEYS):
+        return True
+    return selected_provider("chat") is not None
 
 
 def key_counts() -> dict:
-    return {
+    counts = {
         "minimax_llm_keys": len(MINIMAX_API_KEYS),
         "deepseek_llm_keys": len(DEEPSEEK_API_KEYS),
     }
+    chosen = selected_provider("chat")
+    if chosen:
+        counts["selected_chat_provider"] = chosen["id"]
+        counts["selected_chat_keys"] = len(chosen["keys"])
+    return counts
 
 
 POSE_VARIANTS = [

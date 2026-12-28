@@ -2,7 +2,7 @@ import { getCurrentInstance, onUnmounted, ref } from 'vue'
 
 import { getYXZPrintApiBase } from './use-yxz-print-preview'
 
-export type YXZVoiceInputState = 'idle' | 'recording' | 'transcribing' | 'error'
+export type YXZVoiceInputState = 'idle' | 'requesting' | 'recording' | 'transcribing' | 'error'
 
 export interface YXZVoiceInputOptions {
   /** The microphone to record from; empty means "the system default". */
@@ -121,6 +121,9 @@ export function useYXZVoiceInput(options: YXZVoiceInputOptions = {}) {
   let captionGeneration = 0
   let captionController: AbortController | null = null
   let transcriptionTimer = 0
+  let take = 0
+  let finalRequest: AbortController | undefined
+  let limitTimer: ReturnType<typeof setTimeout> | undefined
 
   function supported(): boolean {
     return typeof navigator !== 'undefined'
@@ -135,6 +138,7 @@ export function useYXZVoiceInput(options: YXZVoiceInputOptions = {}) {
   }
 
   function teardown() {
+    clearTimeout(limitTimer)
     cancelFrame(frame)
     frame = 0
     clearTimeout(captionTimer)
@@ -208,6 +212,9 @@ export function useYXZVoiceInput(options: YXZVoiceInputOptions = {}) {
   async function start(): Promise<boolean> {
     if (state.value === 'recording')
       return true
+    if (state.value === 'requesting' || state.value === 'transcribing')
+      return false
+    const id = ++take
     if (!supported()) {
       // 局域网 http:// 访问时浏览器不给 mediaDevices（不是安全上下文），
       // 这时候要说清楚真实原因，别让用户以为是浏览器不支持。
@@ -218,6 +225,7 @@ export function useYXZVoiceInput(options: YXZVoiceInputOptions = {}) {
       return false
     }
 
+    state.value = 'requesting'
     finishing = false
     message.value = ''
     heardVoice = false
@@ -225,7 +233,7 @@ export function useYXZVoiceInput(options: YXZVoiceInputOptions = {}) {
 
     try {
       const deviceId = options.deviceId?.()
-      stream = await navigator.mediaDevices.getUserMedia({
+      const granted = await navigator.mediaDevices.getUserMedia({
         audio: {
           ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
           echoCancellation: true,
@@ -234,8 +242,15 @@ export function useYXZVoiceInput(options: YXZVoiceInputOptions = {}) {
           channelCount: 1,
         },
       })
+      if (id !== take) {
+        granted.getTracks().forEach(track => track.stop())
+        return false
+      }
+      stream = granted
     }
     catch (error) {
+      if (id !== take)
+        return false
       const name = (error as { name?: string })?.name
       if (name === 'NotAllowedError' || name === 'SecurityError') {
         fail('麦克风权限被拒绝了，请在浏览器地址栏左侧允许本页使用麦克风')
@@ -253,10 +268,11 @@ export function useYXZVoiceInput(options: YXZVoiceInputOptions = {}) {
       const mimeType = pickMimeType()
       recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream)
       recorder.ondataavailable = (event) => {
-        if (event.data && event.data.size > 0)
+        if (take === id && event.data && event.data.size > 0)
           chunks.push(event.data)
       }
       recorder.start(200)
+      startedAt = performance.now()
     }
     catch (error) {
       teardown()
@@ -270,6 +286,8 @@ export function useYXZVoiceInput(options: YXZVoiceInputOptions = {}) {
       audioContext = new AudioContext()
       if (audioContext.state === 'suspended')
         await audioContext.resume()
+      if (id !== take)
+        return false
       analyser = audioContext.createAnalyser()
       analyser.fftSize = 1024
       audioContext.createMediaStreamSource(stream).connect(analyser)
@@ -281,7 +299,10 @@ export function useYXZVoiceInput(options: YXZVoiceInputOptions = {}) {
       analyser = null
     }
 
+    if (id !== take)
+      return false
     state.value = 'recording'
+    limitTimer = setTimeout(() => void stop(), 60000)
     elapsed.value = 0
     partialText.value = ''
     scheduleCaption()
@@ -305,8 +326,8 @@ export function useYXZVoiceInput(options: YXZVoiceInputOptions = {}) {
         signal: controller.signal,
       })
       if (!response.ok) {
-        const detail = await response.text().catch(() => '')
-        throw new Error(detail || `语音服务返回 ${response.status}`)
+        const detail = await response.json().catch(() => null)
+        throw new Error(response.status === 503 ? '请老师检查本机语音包' : detail?.detail || '请再说一次')
       }
       const payload = await response.json()
       return {
@@ -376,6 +397,7 @@ export function useYXZVoiceInput(options: YXZVoiceInputOptions = {}) {
   async function stop(): Promise<string> {
     if (state.value !== 'recording' || finishing)
       return ''
+    const id = take
     finishing = true
     // Any caption still on its way belongs to the recording that just
     // ended; letting it land would overwrite the accurate answer.
@@ -400,6 +422,8 @@ export function useYXZVoiceInput(options: YXZVoiceInputOptions = {}) {
     }
     catch {}
 
+    if (id !== take)
+      return ''
     const blob = new Blob(chunks, { type: mimeType })
     teardown()
 
@@ -416,7 +440,10 @@ export function useYXZVoiceInput(options: YXZVoiceInputOptions = {}) {
       transcribingFor.value += 100
     }, 100) as unknown as number
     try {
-      const result = await transcribe(blob)
+      finalRequest = new AbortController()
+      const result = await transcribe(blob, false, finalRequest.signal)
+      if (id !== take)
+        return ''
       finishing = false
       clearInterval(transcriptionTimer)
       transcriptionTimer = 0
@@ -434,6 +461,8 @@ export function useYXZVoiceInput(options: YXZVoiceInputOptions = {}) {
       return result.text
     }
     catch (error) {
+      if (id !== take)
+        return ''
       finishing = false
       clearInterval(transcriptionTimer)
       transcriptionTimer = 0
@@ -446,6 +475,9 @@ export function useYXZVoiceInput(options: YXZVoiceInputOptions = {}) {
   }
 
   function cancel() {
+    take++
+    finalRequest?.abort()
+    finalRequest = undefined
     finishing = true
     captionGeneration += 1
     clearTimeout(captionTimer)

@@ -1,32 +1,26 @@
 <script setup lang="ts">
-import { useTheme } from '@proj-airi/ui'
+import { yxzCharacter } from '@proj-airi/stage-ui/assets/yxz'
 import { RouterLink } from 'vue-router'
 
-import LogoDark from '../../assets/logo-dark.svg'
-import Logo from '../../assets/logo.svg'
-
-const { isDark: dark } = useTheme()
+/**
+ * 左上角的品牌标识。
+ *
+ * 原来用的是 AIRI 的 logo —— 用户一眼就认出「这不是宜小智」。
+ * 现在换成宜小智本人的形象（本来就是透明 PNG），文字用白色配蓝底。
+ */
+const mark = yxzCharacter.poses.frontWave.image
 </script>
 
 <template>
   <RouterLink
-    to="/" flex="~"
-    w-max items-center gap-2 px-2 text-nowrap text-2xl outline-none
+    to="/"
+    class="w-max flex items-center gap-2 px-2 text-nowrap outline-none"
   >
-    <template v-if="dark">
-      <img :src="LogoDark" h-8 w-8 class="theme-colored">
-    </template>
-    <template v-else>
-      <img :src="Logo" h-8 w-8 class="theme-colored">
-    </template>
-    <div translate-y="[2px]" font-quicksand font-semibold>
-      <span>宜小智</span>
-    </div>
+    <img
+      :src="mark"
+      alt="宜小智"
+      class="h-9 w-9 object-contain drop-shadow-[0_2px_8px_rgba(0,120,255,0.45)]"
+    >
+    <span class="text-lg text-white font-semibold tracking-wide">宜小智</span>
   </RouterLink>
 </template>
-
-<style scoped>
-.theme-colored {
-  filter: hue-rotate(calc(var(--chromatic-hue, 0) * 1deg));
-}
-</style>

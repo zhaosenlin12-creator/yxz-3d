@@ -109,3 +109,34 @@ describe('YXZ voice input', () => {
     expect(String(onError.mock.calls[0][0])).toContain('没有听到声音')
   })
 })
+
+it('drops a microphone granted after cancelling and releases the track', async () => {
+  const stop = vi.fn()
+  let grant!: (stream: MediaStream) => void
+  vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: () => new Promise<MediaStream>((resolve) => { grant = resolve }) } })
+  vi.stubGlobal('MediaRecorder', FakeMediaRecorder)
+  const voice = useYXZVoiceInput()
+  const pending = voice.start()
+  voice.cancel()
+  grant({ getTracks: () => [{ stop }] } as unknown as MediaStream)
+  expect(await pending).toBe(false)
+  expect(stop).toHaveBeenCalledOnce()
+  expect(voice.state.value).toBe('idle')
+})
+
+it('does not insert a cancelled transcript even if the server finishes', async () => {
+  const onText = vi.fn()
+  let finish!: (result: Response) => void
+  vi.stubGlobal('fetch', () => new Promise<Response>((resolve) => { finish = resolve }))
+  vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: async () => fakeStream() } })
+  vi.stubGlobal('MediaRecorder', FakeMediaRecorder)
+  const voice = useYXZVoiceInput({ onText })
+  await voice.start()
+  const pending = voice.stop()
+  await vi.waitFor(() => expect(finish).toBeTypeOf('function'))
+  voice.cancel()
+  finish(Response.json({ text: '不应该出现在输入框里' }))
+  await pending
+  expect(onText).not.toHaveBeenCalled()
+  expect(voice.state.value).toBe('idle')
+})

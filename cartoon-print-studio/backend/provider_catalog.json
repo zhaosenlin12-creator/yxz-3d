@@ -1,0 +1,625 @@
+{
+  "version": 1,
+  "updatedAt": "2026-12-14",
+  "groups": [
+    {
+      "id": "chat",
+      "name": "对话",
+      "icon": "i-ph:chats-circle-duotone",
+      "desc": "负责聊天、拆需求、写文案。至少配一家。"
+    },
+    {
+      "id": "vision",
+      "name": "看图",
+      "icon": "i-ph:eye-duotone",
+      "desc": "理解你上传的照片、截图、批注。不配也能用，只是不会看图。"
+    },
+    {
+      "id": "image",
+      "name": "生图",
+      "icon": "i-ph:image-square-duotone",
+      "desc": "生成 2D 设计预览。配了才能出图。"
+    },
+    {
+      "id": "3d",
+      "name": "3D 建模",
+      "icon": "i-ph:cube-duotone",
+      "desc": "把设计做成可打印的 3D 模型。按次计费，最贵的一环。"
+    },
+    {
+      "id": "tts",
+      "name": "语音合成",
+      "icon": "i-ph:speaker-high-duotone",
+      "desc": "让宜小智说话。免费通道已内置。"
+    },
+    {
+      "id": "asr",
+      "name": "语音识别",
+      "icon": "i-ph:microphone-duotone",
+      "desc": "把你的话转成文字。本地通道已内置，不联网也能用。"
+    }
+  ],
+  "providers": [
+    {
+      "id": "minimax",
+      "name": "MiniMax",
+      "icon": "i-lobe-icons:minimax",
+      "homepage": "https://platform.minimaxi.com",
+      "status": "integrated",
+      "keyLabel": "minimax-key",
+      "keyPrefix": "sk-cp-",
+      "keyHelp": "控制台 → 接口密钥。一把 key 同时可用于对话和生图。",
+      "capabilities": {
+        "chat": {
+          "baseUrl": "https://api.minimaxi.com/v1/",
+          "models": [
+            "MiniMax-M3",
+            "MiniMax-M2.7",
+            "MiniMax-M2.5"
+          ],
+          "default": "MiniMax-M3"
+        },
+        "image": {
+          "baseUrl": "https://api.minimaxi.com/v1/",
+          "models": [
+            "image-01"
+          ],
+          "default": "image-01"
+        },
+        "tts": {
+          "baseUrl": "https://api.minimaxi.com/v1/",
+          "models": [
+            "speech-2.5-hd",
+            "speech-2.5-turbo"
+          ],
+          "default": "speech-2.5-hd"
+        }
+      },
+      "note": "已接入。M3 负责对话，image-01 负责生图，speech-2.5 负责配音。"
+    },
+    {
+      "id": "deepseek",
+      "name": "DeepSeek",
+      "icon": "i-lobe-icons:deepseek",
+      "homepage": "https://platform.deepseek.com",
+      "status": "integrated",
+      "keyLabel": "deepseek-key",
+      "keyPrefix": "sk-",
+      "keyHelp": "控制台 → API keys。价格低，适合当对话主力或备用。",
+      "capabilities": {
+        "chat": {
+          "baseUrl": "https://api.deepseek.com/",
+          "models": [
+            "deepseek-chat",
+            "deepseek-reasoner"
+          ],
+          "default": "deepseek-chat"
+        }
+      },
+      "note": "已接入。不能看图，也不能出图。"
+    },
+    {
+      "id": "aixj",
+      "name": "AIXJ",
+      "icon": "i-ph:lightning-duotone",
+      "homepage": "https://aixj.vip",
+      "status": "integrated",
+      "keyLabel": "aixj-image-key",
+      "keyPrefix": "sk-",
+      "keyHelp": "聚合通道：一把 key 同时提供对话、看图（gpt-5.x）和生图（gpt-image-2）。",
+      "capabilities": {
+        "chat": {
+          "baseUrl": "https://aixj.vip/v1/",
+          "models": [
+            "gpt-5.4-mini",
+            "gpt-5.2"
+          ],
+          "default": "gpt-5.4-mini"
+        },
+        "vision": {
+          "baseUrl": "https://aixj.vip/v1/",
+          "models": [
+            "gpt-5.4-mini",
+            "gpt-5.2"
+          ],
+          "default": "gpt-5.4-mini"
+        },
+        "image": {
+          "baseUrl": "https://aixj.vip/v1/",
+          "models": [
+            "gpt-image-2"
+          ],
+          "default": "gpt-image-2"
+        }
+      },
+      "note": "已接入。生图首选，偶发 502 时后端会自动重试并换下一家。"
+    },
+    {
+      "id": "jojo",
+      "name": "jojo",
+      "icon": "i-ph:mask-happy-duotone",
+      "homepage": "https://api2.jojocode.com",
+      "status": "integrated",
+      "keyLabel": "jojo-image-key",
+      "keyPrefix": "sk-",
+      "keyHelp": "生图兜底通道。",
+      "capabilities": {
+        "image": {
+          "baseUrl": "https://api2.jojocode.com/v1/",
+          "models": [
+            "auto"
+          ],
+          "default": "auto"
+        }
+      },
+      "note": "已接入，只做生图兜底。"
+    },
+    {
+      "id": "zhipu",
+      "name": "智谱 GLM",
+      "icon": "i-ph:brain-duotone",
+      "homepage": "https://open.bigmodel.cn",
+      "status": "openai-compatible",
+      "keyLabel": "zhipu-key",
+      "keyPrefix": "",
+      "keyHelp": "控制台 → API Keys（形如 xxxxx.yyyyy，不是 sk- 开头）。",
+      "capabilities": {
+        "chat": {
+          "baseUrl": "https://open.bigmodel.cn/api/paas/v4/",
+          "models": [
+            "glm-4.6",
+            "glm-4.5-air"
+          ],
+          "default": "glm-4.6"
+        },
+        "vision": {
+          "baseUrl": "https://open.bigmodel.cn/api/paas/v4/",
+          "models": [
+            "glm-4v-plus-0111",
+            "glm-4.5v"
+          ],
+          "default": "glm-4v-plus-0111"
+        },
+        "image": {
+          "baseUrl": "https://open.bigmodel.cn/api/paas/v4/",
+          "models": [
+            "cogview-3-flash",
+            "cogview-4"
+          ],
+          "default": "cogview-3-flash"
+        }
+      },
+      "note": "对话/看图走 OpenAI 兼容通道即可；生图需要单独适配，暂标为待适配。"
+    },
+    {
+      "id": "dashscope",
+      "name": "通义千问（阿里云百炼）",
+      "icon": "i-ph:cloud-duotone",
+      "homepage": "https://bailian.console.aliyun.com",
+      "status": "openai-compatible",
+      "keyLabel": "dashscope-key",
+      "keyPrefix": "sk-",
+      "keyHelp": "百炼控制台 → API-KEY。OpenAI 兼容地址已预填。",
+      "capabilities": {
+        "chat": {
+          "baseUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1/",
+          "models": [
+            "qwen-max",
+            "qwen-plus",
+            "qwen-turbo"
+          ],
+          "default": "qwen-plus"
+        },
+        "vision": {
+          "baseUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1/",
+          "models": [
+            "qwen-vl-max",
+            "qwen-vl-plus"
+          ],
+          "default": "qwen-vl-max"
+        }
+      },
+      "note": "对话/看图已可用。通义万相生图不是 OpenAI 格式，需要单独适配。"
+    },
+    {
+      "id": "moonshot",
+      "name": "Kimi（月之暗面）",
+      "icon": "i-ph:moon-stars-duotone",
+      "homepage": "https://platform.moonshot.cn",
+      "status": "openai-compatible",
+      "keyLabel": "moonshot-key",
+      "keyPrefix": "sk-",
+      "keyHelp": "控制台 → API Key Management。",
+      "capabilities": {
+        "chat": {
+          "baseUrl": "https://api.moonshot.cn/v1/",
+          "models": [
+            "kimi-k2-0905-preview",
+            "moonshot-v1-128k",
+            "moonshot-v1-32k"
+          ],
+          "default": "moonshot-v1-32k"
+        },
+        "vision": {
+          "baseUrl": "https://api.moonshot.cn/v1/",
+          "models": [
+            "moonshot-v1-8k-vision-preview"
+          ],
+          "default": "moonshot-v1-8k-vision-preview"
+        }
+      },
+      "note": "长上下文适合读长需求；看图模型较小，效果一般。"
+    },
+    {
+      "id": "ark",
+      "name": "火山方舟（豆包）",
+      "icon": "i-ph:fire-duotone",
+      "homepage": "https://console.volcengine.com/ark",
+      "status": "openai-compatible",
+      "keyLabel": "ark-key",
+      "keyPrefix": "",
+      "keyHelp": "方舟控制台 → API Key。注意：模型名通常要填“接入点 ID（ep-xxx）”。",
+      "capabilities": {
+        "chat": {
+          "baseUrl": "https://ark.cn-beijing.volces.com/api/v3/",
+          "models": [
+            "doubao-seed-1-6-250615",
+            "doubao-1-5-pro-32k-250115"
+          ],
+          "default": "doubao-seed-1-6-250615"
+        },
+        "vision": {
+          "baseUrl": "https://ark.cn-beijing.volces.com/api/v3/",
+          "models": [
+            "doubao-1-5-vision-pro-32k-250115"
+          ],
+          "default": "doubao-1-5-vision-pro-32k-250115"
+        }
+      },
+      "note": "国内速度最快的一档；模型名以控制台里你的接入点为准。"
+    },
+    {
+      "id": "siliconflow",
+      "name": "硅基流动 SiliconFlow",
+      "icon": "i-ph:circuitry-duotone",
+      "homepage": "https://cloud.siliconflow.cn",
+      "status": "openai-compatible",
+      "keyLabel": "siliconflow-key",
+      "keyPrefix": "sk-",
+      "keyHelp": "控制台 → API 密钥。一把 key 通吃对话/生图/语音，适合“只想配一个”。",
+      "capabilities": {
+        "chat": {
+          "baseUrl": "https://api.siliconflow.cn/v1/",
+          "models": [
+            "deepseek-ai/DeepSeek-V3",
+            "Qwen/Qwen2.5-72B-Instruct"
+          ],
+          "default": "deepseek-ai/DeepSeek-V3"
+        },
+        "image": {
+          "baseUrl": "https://api.siliconflow.cn/v1/",
+          "models": [
+            "Kwai-Kolors/Kolors",
+            "Qwen/Qwen-Image"
+          ],
+          "default": "Kwai-Kolors/Kolors"
+        },
+        "tts": {
+          "baseUrl": "https://api.siliconflow.cn/v1/",
+          "models": [
+            "FunAudioLLM/CosyVoice2-0.5B"
+          ],
+          "default": "FunAudioLLM/CosyVoice2-0.5B"
+        },
+        "asr": {
+          "baseUrl": "https://api.siliconflow.cn/v1/",
+          "models": [
+            "FunAudioLLM/SenseVoiceSmall"
+          ],
+          "default": "FunAudioLLM/SenseVoiceSmall"
+        }
+      },
+      "note": "覆盖面最广的一家；三个能力都能用，但每项都要单独适配调用格式。"
+    },
+    {
+      "id": "stepfun",
+      "name": "阶跃星辰 StepFun",
+      "icon": "i-ph:stairs-duotone",
+      "homepage": "https://platform.stepfun.com",
+      "status": "openai-compatible",
+      "keyLabel": "stepfun-key",
+      "keyPrefix": "sk-",
+      "keyHelp": "控制台 → API Keys。",
+      "capabilities": {
+        "chat": {
+          "baseUrl": "https://api.stepfun.com/v1/",
+          "models": [
+            "step-2-16k",
+            "step-1-8k"
+          ],
+          "default": "step-2-16k"
+        },
+        "vision": {
+          "baseUrl": "https://api.stepfun.com/v1/",
+          "models": [
+            "step-1v-8k"
+          ],
+          "default": "step-1v-8k"
+        }
+      },
+      "note": "多模态做得不错，但生态较小。"
+    },
+    {
+      "id": "openai",
+      "name": "OpenAI",
+      "icon": "i-lobe-icons:openai",
+      "homepage": "https://platform.openai.com",
+      "status": "openai-compatible",
+      "keyLabel": "openai-key",
+      "keyPrefix": "sk-",
+      "keyHelp": "海外直连需要能访问 api.openai.com；国内网络通常要走代理或改用上面的国内通道。",
+      "capabilities": {
+        "chat": {
+          "baseUrl": "https://api.openai.com/v1/",
+          "models": [
+            "gpt-5",
+            "gpt-4.1",
+            "gpt-4o"
+          ],
+          "default": "gpt-4.1"
+        },
+        "vision": {
+          "baseUrl": "https://api.openai.com/v1/",
+          "models": [
+            "gpt-4o",
+            "gpt-4.1"
+          ],
+          "default": "gpt-4o"
+        },
+        "image": {
+          "baseUrl": "https://api.openai.com/v1/",
+          "models": [
+            "gpt-image-1",
+            "dall-e-3"
+          ],
+          "default": "gpt-image-1"
+        },
+        "tts": {
+          "baseUrl": "https://api.openai.com/v1/",
+          "models": [
+            "gpt-4o-mini-tts",
+            "tts-1"
+          ],
+          "default": "gpt-4o-mini-tts"
+        },
+        "asr": {
+          "baseUrl": "https://api.openai.com/v1/",
+          "models": [
+            "gpt-4o-mini-transcribe",
+            "whisper-1"
+          ],
+          "default": "whisper-1"
+        }
+      },
+      "note": "能力最全，但网络与计费都要考虑；不建议作为现场演示的主通道。"
+    },
+    {
+      "id": "openrouter",
+      "name": "OpenRouter（聚合）",
+      "icon": "i-ph:shuffle-duotone",
+      "homepage": "https://openrouter.ai",
+      "status": "openai-compatible",
+      "keyLabel": "openrouter-key",
+      "keyPrefix": "sk-or-",
+      "keyHelp": "一把 key 访问上百家模型，模型名用 `厂商/模型` 格式。",
+      "capabilities": {
+        "chat": {
+          "baseUrl": "https://openrouter.ai/api/v1/",
+          "models": [
+            "openrouter/auto",
+            "anthropic/claude-sonnet-4",
+            "google/gemini-2.5-pro"
+          ],
+          "default": "openrouter/auto"
+        },
+        "vision": {
+          "baseUrl": "https://openrouter.ai/api/v1/",
+          "models": [
+            "openrouter/auto"
+          ],
+          "default": "openrouter/auto"
+        }
+      },
+      "note": "适合“想试各种模型”的人；国内访问稳定性一般。"
+    },
+    {
+      "id": "ollama",
+      "name": "Ollama（本机）",
+      "icon": "i-ph:hard-drives-duotone",
+      "homepage": "https://ollama.com",
+      "status": "openai-compatible",
+      "keyLabel": "",
+      "keyPrefix": "",
+      "keyHelp": "不需要 key。先在本机装 Ollama 并 `ollama pull qwen3:8b`。",
+      "capabilities": {
+        "chat": {
+          "baseUrl": "http://127.0.0.1:11434/v1/",
+          "models": [
+            "qwen3:8b",
+            "llama3.2",
+            "deepseek-r1:8b"
+          ],
+          "default": "qwen3:8b"
+        }
+      },
+      "note": "完全离线、零费用的对话方案；机器要好，速度取决于显卡。"
+    },
+    {
+      "id": "tripo",
+      "name": "Tripo3D",
+      "icon": "i-ph:cube-transparent-duotone",
+      "homepage": "https://platform.tripo3d.com",
+      "status": "integrated",
+      "keyLabel": "TRIPO",
+      "keyPrefix": "tsk_",
+      "keyHelp": "控制台 → API Keys。按次扣费，先充少量试。",
+      "capabilities": {
+        "3d": {
+          "baseUrl": "https://openapi.tripo3d.com/v3",
+          "models": [
+            "v3.1",
+            "v2.5"
+          ],
+          "default": "v3.1"
+        }
+      },
+      "note": "已接入，3D 主力通道（带贴图）。一次 110–225 秒。"
+    },
+    {
+      "id": "hunyuan3d",
+      "name": "腾讯混元 3D",
+      "icon": "i-ph:cloud-check-duotone",
+      "homepage": "https://console.cloud.tencent.com/hunyuan",
+      "status": "integrated",
+      "keyLabel": "hunyuan3d-secret-id",
+      "keyPrefix": "AKID",
+      "keyHelp": "腾讯云账号的 SecretId + SecretKey（两个都要填）。",
+      "capabilities": {
+        "3d": {
+          "baseUrl": "https://hunyuan.tencentcloudapi.com",
+          "models": [
+            "hunyuan3d-2"
+          ],
+          "default": "hunyuan3d-2"
+        }
+      },
+      "note": "已接入，Tripo 不可用时的备选。账号欠费会自动熔断，恢复后自动接回。"
+    },
+    {
+      "id": "meshy",
+      "name": "Meshy",
+      "icon": "i-ph:polygon-duotone",
+      "homepage": "https://www.meshy.ai",
+      "status": "adapter-needed",
+      "keyLabel": "meshy-key",
+      "keyPrefix": "msy_",
+      "keyHelp": "控制台 → API Keys。",
+      "capabilities": {
+        "3d": {
+          "baseUrl": "https://api.meshy.ai/openapi/v2",
+          "models": [
+            "meshy-4"
+          ],
+          "default": "meshy-4",
+          "modelsNote": "模型名以控制台为准，接入时要核对。"
+        }
+      },
+      "note": "尚未接入代码：需要单独的适配器，先只在目录里列出。"
+    },
+    {
+      "id": "edge-tts",
+      "name": "Edge 语音（免费）",
+      "icon": "i-lobe-icons:microsoft",
+      "homepage": "https://learn.microsoft.com/azure/ai-services/speech-service/",
+      "status": "integrated",
+      "keyLabel": "",
+      "keyPrefix": "",
+      "keyHelp": "不需要 key，走微软公开的语音通道。",
+      "capabilities": {
+        "tts": {
+          "baseUrl": "https://speech.platform.bing.com",
+          "models": [
+            "zh-CN-XiaoxiaoNeural",
+            "zh-CN-YunxiNeural",
+            "zh-CN-XiaoyiNeural"
+          ],
+          "default": "zh-CN-XiaoxiaoNeural"
+        }
+      },
+      "note": "已接入且默认开启：不配任何 key 也有声音。"
+    },
+    {
+      "id": "local-whisper",
+      "name": "本地语音识别",
+      "icon": "i-ph:waveform-duotone",
+      "homepage": "https://github.com/SYSTRAN/faster-whisper",
+      "status": "integrated",
+      "keyLabel": "",
+      "keyPrefix": "",
+      "keyHelp": "不需要 key，也不联网；模型随包提供。",
+      "capabilities": {
+        "asr": {
+          "baseUrl": "local",
+          "models": [
+            "small",
+            "base"
+          ],
+          "default": "small"
+        }
+      },
+      "note": "已接入：语音输入默认走本地，不花一分钱。"
+    },
+    {
+      "id": "yingke",
+      "name": "映刻 YK（生图）",
+      "icon": "i-ph:paint-brush-broad-duotone",
+      "homepage": "https://app.hfhfghfg.xyz",
+      "status": "openai-compatible",
+      "keyLabel": "yingke-image-key",
+      "keyPrefix": "yk-sk-",
+      "keyHelp": "映刻生图密钥（yk-sk- 开头）。多把用英文逗号分隔，每张图轮换使用。",
+      "capabilities": {
+        "image": {
+          "baseUrl": "https://app.hfhfghfg.xyz/v1/",
+          "models": [
+            "yk-image-26",
+            "gpt-image-2",
+            "gpt-image-2.5-flare",
+            "gpt-image-2.5-sunburst"
+          ],
+          "default": "gpt-image-2"
+        }
+      },
+      "note": "生图备用通道：比 aixj 便宜一半，yk-image-26 约 25s/张。"
+    }
+  ],
+  "presets": [
+    {
+      "id": "cheapest",
+      "name": "最省钱（推荐）",
+      "desc": "对话用 DeepSeek，3D 用 Tripo，生图用 MiniMax，语音走内置免费通道。",
+      "picks": {
+        "chat": "deepseek",
+        "image": "minimax",
+        "3d": "tripo",
+        "tts": "edge-tts",
+        "asr": "local-whisper"
+      }
+    },
+    {
+      "id": "one-key",
+      "name": "只配一把 key",
+      "desc": "全部用 MiniMax：对话、生图、配音都能跑，3D 需要另外配 Tripo。",
+      "picks": {
+        "chat": "minimax",
+        "image": "minimax",
+        "tts": "minimax",
+        "asr": "local-whisper",
+        "3d": "tripo"
+      }
+    },
+    {
+      "id": "fastest-cn",
+      "name": "国内最快",
+      "desc": "对话用火山豆包，看图用智谱 GLM-4V，生图用硅基流动，3D 用 Tripo。",
+      "picks": {
+        "chat": "ark",
+        "vision": "zhipu",
+        "image": "siliconflow",
+        "3d": "tripo",
+        "tts": "edge-tts",
+        "asr": "local-whisper"
+      }
+    }
+  ]
+}

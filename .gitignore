@@ -181,3 +181,14 @@ cartoon-print-studio/models/
 
 # Local verification scratch (playwright screenshots, measurements)
 tmp_verify/
+
+# Local backups, provider preferences and Windows-encrypted credentials
+/_archive/
+**/keys.dat
+**/keys.dat.tmp
+**/keys.txt.tmp
+**/video-key.txt
+/cartoon-print-studio/providers.json
+/cartoon-print-studio/providers.json.tmp
+/.ruff_cache/
+/.pytest_cache/

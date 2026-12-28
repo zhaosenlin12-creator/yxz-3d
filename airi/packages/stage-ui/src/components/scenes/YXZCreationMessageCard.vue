@@ -2,7 +2,9 @@
 import { computed, nextTick, ref } from 'vue'
 
 import { resolveYXZPreviewIndex, yxzPreviewPageUrl } from '../../composables/use-yxz-print-preview'
+import { openCanvasTab, publishModelTab, publishPreviewTabs } from '../../composables/use-yxz-preview-tabs'
 import { retryYXZModelBuild } from '../../tools/yxz-creation'
+import { useYXZWorkspaceStore } from '../../stores/workspace'
 
 export interface YXZCardPreviewItem {
   /**
@@ -44,6 +46,14 @@ const emit = defineEmits<{
   (event: 'adopt'): void
   (event: 'redescribe'): void
 }>()
+const workspace = useYXZWorkspaceStore()
+function showDesign(index: number) {
+  if (!props.sessionId)
+    return
+  const ids = publishPreviewTabs(props.sessionId, gallery.value)
+  workspace.activate(ids[index])
+}
+
 const copied = ref(false)
 const retrying = ref(false)
 const retryError = ref('')
@@ -65,21 +75,34 @@ const gallery = computed<YXZCardPreviewItem[]>(() => {
 const lightboxOpen = ref(false)
 const lightboxIndex = ref(0)
 
+/**
+ * Open this design where it can be edited.
+ *
+ * Was: a new browser tab on `/yxz-studio`.  Now: the image becomes a tab in the
+ * right pane and the canvas editor opens on it -- same session, same picture,
+ * without leaving the conversation.
+ */
 function openStudio() {
   const item = gallery.value[lightboxIndex.value]
   if (!item || !props.sessionId)
     return
-  // The studio asks the backend for `previews/img_<image>.png`, so it needs
-  // the backend's own number for this picture.  Using the position in the
-  // gallery instead pointed the build at the uploaded picture (img_0.png)
-  // and the visitor got a model of the wrong thing.
+
+  // The backend numbers its pictures (`img_<image>.png`); using the gallery
+  // position instead once aimed a build at the uploaded picture.
   const index = resolveYXZPreviewIndex(props.previews, item.src, props.previewIndex)
-  const url = new URL('/yxz-studio', typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:5199')
-  url.searchParams.set('session', props.sessionId)
-  url.searchParams.set('image', String(Math.max(0, index)))
-  url.searchParams.set('src', item.src)
-  url.searchParams.set('caption', item.caption || props.caption)
-  window.open(url.toString(), '_blank', 'noopener,noreferrer')
+  const ids = publishPreviewTabs(props.sessionId, gallery.value.map(entry => ({
+    index: entry.index,
+    src: entry.src,
+    caption: entry.caption,
+  })))
+  const imageTabId = ids.find(id => id.endsWith(`:${index}`)) ?? ids[0]
+  const store = useYXZWorkspaceStore()
+  if (imageTabId) {
+    store.activate(imageTabId)
+    const tab = store.tabs.find(entry => entry.id === imageTabId)
+    if (tab)
+      store.activate(openCanvasTab(tab))
+  }
 }
 
 function openLightbox(index: number) {
@@ -169,7 +192,13 @@ async function toggleDetails() {
 </script>
 
 <template>
-  <article class="yxz-creation-card" aria-label="宜小智创作方案">
+  <div v-if="workspace.v2Active" class="mini-card">
+    <button v-for="(item, i) in gallery" :key="item.index" :aria-label="'查看设计 ' + (item.index + 1)" @click="showDesign(i)">
+      <img :src="item.src" :alt="item.caption">
+    </button>
+    <button v-if="modelUrl && sessionId" class="see-model" @click="publishModelTab(sessionId)">查看模型</button>
+  </div>
+  <article v-else class="yxz-creation-card" aria-label="宜小智创作方案">
     <div class="yxz-creation-card-heading">
       <div>
         <span class="yxz-creation-card-eyebrow">宜小智创作方案</span>
@@ -223,8 +252,16 @@ async function toggleDetails() {
         {{ detailsOpen ? '收起详情' : '查看详情' }}
         <span v-if="!detailsOpen && gallery.length > 1" class="yxz-creation-card-count">共 {{ gallery.length }} 张</span>
       </button>
+      <button
+        v-if="modelUrl && sessionId"
+        class="yxz-creation-card-link"
+        type="button"
+        @click="publishModelTab(sessionId)"
+      >
+        在右侧看 3D
+      </button>
       <a
-        v-if="modelUrl"
+        v-else-if="modelUrl"
         :href="modelPreviewUrl"
         target="_blank"
         rel="noopener noreferrer"
@@ -337,15 +374,20 @@ async function toggleDetails() {
 </template>
 
 <style scoped>
+.mini-card{display:flex;flex-wrap:wrap;gap:6px}
+.mini-card img{height:48px;width:48px;border:2px solid white;border-radius:12px;object-fit:cover}
+.mini-card button:hover img{border-color:#6081ee}
+.see-model{font-weight:600;color:#284fc8;padding:6px}
+
 .yxz-creation-card {
   display: flex;
   flex-direction: column;
   gap: .65rem;
   padding: .85rem;
-  border: 1px solid color-mix(in srgb, #18a8e0 32%, transparent);
+  border: 1px solid color-mix(in srgb, #2E7DFF 32%, transparent);
   border-radius: 1rem;
-  background: linear-gradient(145deg, rgba(255, 255, 255, .96), rgba(232, 248, 255, .86));
-  box-shadow: 0 12px 30px rgba(25, 110, 150, .12);
+  background: linear-gradient(145deg, rgba(255, 255, 255, .10), rgba(255, 255, 255, .04));
+  box-shadow: 0 12px 30px rgba(0, 0, 0, .28);
 }
 
 .yxz-creation-card-heading,
@@ -363,13 +405,13 @@ async function toggleDetails() {
 }
 
 .yxz-creation-card-eyebrow {
-  color: #087eae;
+  color: #9BD7FF;
   font-size: .68rem;
   letter-spacing: .04em;
 }
 
 .yxz-creation-card-heading strong {
-  color: #15547c;
+  color: #FFFFFF;
   font-size: .9rem;
 }
 
@@ -394,10 +436,10 @@ async function toggleDetails() {
 }
 
 .yxz-creation-card-primary-row .yxz-creation-card-studio {
-  border: 1px solid #18a8e0;
+  border: 1px solid #2E7DFF;
   border-radius: .55rem;
-  background: rgba(24, 168, 224, .1);
-  color: #087eae;
+  background: rgba(46, 125, 255, .22);
+  color: #9BD7FF;
   padding: .4rem .7rem;
   cursor: pointer;
   font-size: .75rem;
@@ -405,39 +447,39 @@ async function toggleDetails() {
 }
 
 .yxz-creation-card-primary-row .yxz-creation-card-studio:hover {
-  background: rgba(24, 168, 224, .18);
+  background: rgba(46, 125, 255, .32);
 }
 
 .yxz-creation-card-primary-row .yxz-creation-card-secondary {
   display: inline-flex;
   gap: .35rem;
   align-items: center;
-  border: 1px solid #b5dce9;
+  border: 1px solid rgba(255, 255, 255, .22);
   border-radius: .55rem;
-  background: rgba(255, 255, 255, .72);
-  color: #15547c;
+  background: rgba(255, 255, 255, .08);
+  color: #FFFFFF;
   padding: .4rem .7rem;
   cursor: pointer;
   font-size: .75rem;
 }
 
 .yxz-creation-card-count {
-  color: #6b8798;
+  color: rgba(255, 255, 255, .60);
   font-size: .68rem;
 }
 
 .yxz-creation-card-link {
-  border: 1px solid #b5dce9;
+  border: 1px solid rgba(255, 255, 255, .22);
   border-radius: .55rem;
-  background: rgba(255, 255, 255, .72);
-  color: #087eae;
+  background: rgba(255, 255, 255, .08);
+  color: #9BD7FF;
   padding: .4rem .7rem;
   font-size: .75rem;
   text-decoration: none;
 }
 
 .yxz-creation-card-link:hover {
-  background: rgba(24, 168, 224, .1);
+  background: rgba(46, 125, 255, .22);
 }
 
 .yxz-creation-card-details {
@@ -445,7 +487,7 @@ async function toggleDetails() {
   flex-direction: column;
   gap: .6rem;
   padding-top: .55rem;
-  border-top: 1px dashed rgba(24, 168, 224, .28);
+  border-top: 1px dashed rgba(255, 255, 255, .16);
 }
 
 .yxz-creation-card-advanced {
@@ -459,7 +501,7 @@ async function toggleDetails() {
   border: 0;
   background: none;
   padding: 0;
-  color: #6b8798;
+  color: rgba(255, 255, 255, .60);
   cursor: pointer;
   font-size: .66rem;
   text-decoration: underline;
@@ -469,8 +511,8 @@ async function toggleDetails() {
   flex: none;
   padding: .25rem .45rem;
   border-radius: 999px;
-  background: rgba(24, 168, 224, .12);
-  color: #087eae;
+  background: rgba(46, 125, 255, .22);
+  color: #9BD7FF;
   font-size: .68rem;
 }
 
@@ -479,7 +521,7 @@ async function toggleDetails() {
   width: 100%;
   height: 12rem;
   border-radius: .7rem;
-  background: #fff;
+  background: rgba(255, 255, 255, .08);
   object-fit: contain;
 }
 
@@ -495,12 +537,12 @@ async function toggleDetails() {
   padding: 0;
   border: 1px solid rgba(126, 176, 202, .35);
   border-radius: .45rem;
-  background: #fff;
+  background: rgba(255, 255, 255, .08);
   cursor: pointer;
 }
 
 .yxz-creation-card-thumb.is-active {
-  border-color: #2f8fca;
+  border-color: rgba(255, 255, 255, .45);
   box-shadow: 0 0 0 1px rgba(47, 143, 202, .45);
 }
 
@@ -514,7 +556,7 @@ async function toggleDetails() {
 
 .yxz-creation-card-description {
   margin: 0;
-  color: #52758a;
+  color: rgba(255, 255, 255, .62);
   font-size: .76rem;
   line-height: 1.5;
 }
@@ -529,21 +571,21 @@ async function toggleDetails() {
 
 .yxz-creation-card-primary {
   border: 0;
-  background: #18a8e0;
+  background: #2E7DFF;
   color: #fff;
 }
 
 .yxz-creation-card-secondary {
-  border: 1px solid #b5dce9;
-  background: rgba(255, 255, 255, .72);
-  color: #15547c;
+  border: 1px solid rgba(255, 255, 255, .22);
+  background: rgba(255, 255, 255, .08);
+  color: #FFFFFF;
 }
 
 .yxz-creation-card-address {
   display: flex;
   gap: .45rem;
   align-items: center;
-  color: #6b8798;
+  color: rgba(255, 255, 255, .60);
   font-size: .65rem;
 }
 
@@ -556,10 +598,10 @@ async function toggleDetails() {
 
 .yxz-creation-card-address button {
   flex: none;
-  border: 1px solid #b5dce9;
+  border: 1px solid rgba(255, 255, 255, .22);
   border-radius: .4rem;
-  background: #fff;
-  color: #087eae;
+  background: rgba(255, 255, 255, .08);
+  color: #9BD7FF;
   padding: .2rem .35rem;
   cursor: pointer;
   font-size: .65rem;
@@ -572,8 +614,8 @@ async function toggleDetails() {
   align-items: stretch;
   padding: .5rem .6rem;
   border-radius: .6rem;
-  background: rgba(24, 168, 224, .1);
-  color: #087eae;
+  background: rgba(46, 125, 255, .22);
+  color: #9BD7FF;
   font-size: .76rem;
 }
 
@@ -610,7 +652,7 @@ async function toggleDetails() {
   width: 34%;
   height: 100%;
   border-radius: 999px;
-  background: linear-gradient(90deg, #18a8e0, #7cc6f5);
+  background: linear-gradient(90deg, #2E7DFF, #7cc6f5);
   animation: yxz-progress 1.3s ease-in-out infinite;
 }
 
@@ -624,7 +666,7 @@ async function toggleDetails() {
   height: .55rem;
   flex: none;
   border-radius: 999px;
-  background: #18a8e0;
+  background: #2E7DFF;
   animation: yxz-pulse 1.1s ease-in-out infinite;
 }
 
@@ -643,7 +685,7 @@ async function toggleDetails() {
   gap: .8rem;
   align-items: center;
   font-size: .7rem;
-  color: #6b8798;
+  color: rgba(255, 255, 255, .60);
 }
 
 .yxz-creation-card-zoom-hint button,
@@ -651,7 +693,7 @@ async function toggleDetails() {
   border: 0;
   background: none;
   padding: 0;
-  color: #087eae;
+  color: #9BD7FF;
   cursor: pointer;
   font-size: .7rem;
   text-decoration: underline;

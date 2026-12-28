@@ -38,9 +38,15 @@ class SoftwareDiscoveryTests(unittest.TestCase):
     def test_bambu_and_xtool_environment_overrides_require_existing_executables(self):
         bambu = self.executable("bambu.exe")
         xtool = self.executable("xtool.exe")
+        # NOTICE: the backend warms this cache from a background thread on
+        # startup, so another test that boots the app can repopulate it with the
+        # machine's real installations between setUp() and the assertion.  Patch
+        # the seam too, otherwise this test passes or fails depending on which
+        # tests ran before it (observed both ways on 2026-12-13/14).
+        empty_candidates = ({"bambu": [], "xtool": []}, {"bambu": [], "xtool": []})
         with patch.object(software_integrations, "_windows_registry_candidates", return_value={"bambu": [], "xtool": []}), patch.object(
             software_integrations, "_shortcut_candidates", return_value={"bambu": [], "xtool": []}
-        ):
+        ), patch.object(software_integrations, "_cached_discovery", return_value=empty_candidates):
             tools = self.detect(BAMBU_STUDIO_EXE=bambu, XTOOL_STUDIO_EXE=xtool)
         self.assertEqual(tools["bambu"]["path"], bambu)
         self.assertEqual(tools["xtool"]["path"], xtool)
@@ -50,7 +56,7 @@ class SoftwareDiscoveryTests(unittest.TestCase):
 
         with patch.object(software_integrations, "_windows_registry_candidates", return_value={"bambu": [], "xtool": []}), patch.object(
             software_integrations, "_shortcut_candidates", return_value={"bambu": [], "xtool": []}
-        ):
+        ), patch.object(software_integrations, "_cached_discovery", return_value=empty_candidates):
             tools = self.detect(BAMBU_STUDIO_EXE=str(self.root / "missing-bambu.exe"), XTOOL_STUDIO_EXE=str(self.root / "missing-xtool.exe"))
         self.assertFalse(tools["bambu"]["available"])
         self.assertIsNone(tools["bambu"]["path"])

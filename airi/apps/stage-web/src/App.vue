@@ -1,15 +1,17 @@
 <script setup lang="ts">
-import { OnboardingDialog, OnboardingStepAnalyticsNotice, ToasterRoot } from '@proj-airi/stage-ui/components'
+import { ToasterRoot } from '@proj-airi/stage-ui/components'
 import { applyProviderSeedFromFile } from '@proj-airi/stage-ui/composables/use-provider-seed'
 import { ensureYXZProactiveIntro } from '@proj-airi/stage-ui/composables/use-yxz-proactive-intro'
-import { isPosthogAvailableInBuild, useSharedAnalyticsStore } from '@proj-airi/stage-ui/stores/analytics'
+import { syncChatRuntimeFromBackend } from '@proj-airi/stage-ui/composables/use-yxz-provider-bridge'
+import { useSharedAnalyticsStore } from '@proj-airi/stage-ui/stores/analytics'
 import { useCharacterOrchestratorStore } from '@proj-airi/stage-ui/stores/character'
 import { useChatSessionStore } from '@proj-airi/stage-ui/stores/chat/session-store'
 import { useDisplayModelsStore } from '@proj-airi/stage-ui/stores/display-models'
 import { useModsServerChannelStore } from '@proj-airi/stage-ui/stores/mods/api/channel-server'
 import { useContextBridgeStore } from '@proj-airi/stage-ui/stores/mods/api/context-bridge'
 import { useAiriCardStore } from '@proj-airi/stage-ui/stores/modules/airi-card'
-import { useOnboardingStore } from '@proj-airi/stage-ui/stores/onboarding'
+import { useConsciousnessStore } from '@proj-airi/stage-ui/stores/modules/consciousness'
+import { useProvidersStore } from '@proj-airi/stage-ui/stores/providers'
 import { useSettings, useSettingsAudioDevice } from '@proj-airi/stage-ui/stores/settings'
 import { useTheme } from '@proj-airi/ui'
 import { StageTransitionGroup } from '@proj-airi/ui-transitions'
@@ -30,15 +32,15 @@ const i18n = useI18n()
 const displayModelsStore = useDisplayModelsStore()
 const settingsStore = useSettings()
 const settings = storeToRefs(settingsStore)
-const onboardingStore = useOnboardingStore()
 const chatSessionStore = useChatSessionStore()
 const serverChannelStore = useModsServerChannelStore()
 const characterOrchestratorStore = useCharacterOrchestratorStore()
 const settingsAudioDeviceStore = useSettingsAudioDevice()
-const { showingSetup } = storeToRefs(onboardingStore)
 const { isDark } = useTheme()
 const cardStore = useAiriCardStore()
 const analyticsStore = useSharedAnalyticsStore()
+const providersStore = useProvidersStore()
+const consciousnessStore = useConsciousnessStore()
 
 const primaryColor = computed(() => {
   return isDark.value
@@ -62,11 +64,9 @@ const colors = computed(() => {
   return [primaryColor.value, secondaryColor.value, tertiaryColor.value, isDark.value ? '#121212' : '#FFFFFF']
 })
 
-const onboardingExtraSteps = computed(() => {
-  return isPosthogAvailableInBuild()
-    ? [{ id: 'analytics-notice', component: OnboardingStepAnalyticsNotice }]
-    : []
-})
+// NOTICE: AIRI 鑷甫鐨勯鍚悜瀵硷紙OnboardingDialog锛氬垎鏋愬０鏄庛€丱Auth 鐧诲綍銆乸rovider
+// 閰嶇疆姝ラ锛夊湪鏈骇鍝侀噷宸茬Щ闄?鈥斺€?鐢ㄦ埛鐪嬪埌鐨勬槸銆屽疁灏忔櫤宸ヤ綔鍙般€嶈嚜宸辩殑
+// 銆屾ā鍨嬩笌瀵嗛挜銆嶉潰鏉裤€傜暀鐫€瀹冧細鍑虹幇涓ゅ閰嶇疆鍏ュ彛锛屽苟涓斿啓鐫€ AIRI 鐨勫悕瀛楀拰鐧诲綍鎸夐挳銆?
 
 watch(settings.language, () => {
   i18n.locale.value = settings.language.value
@@ -89,10 +89,9 @@ onMounted(async () => {
   // Optional local provider seed (public/provider-seed.json, git-ignored).
   // Lets the app talk to the LLM out of the box without the setup dialog.
   await applyProviderSeedFromFile()
-
-  if (onboardingStore.needsOnboarding) {
-    onboardingStore.showingSetup = true
-  }
+  // 后端每次启动换随机端口 → localStorage 按 origin 分桶 → 浏览器侧 provider store 是空的。
+  // 用后端已保存的对话配置补齐，否则配置页显示「使用中」而对话仍提示去配置。
+  await syncChatRuntimeFromBackend({ providers: providersStore, consciousness: consciousnessStore })
 
   await chatSessionStore.initialize()
   await serverChannelStore.initialize({ possibleEvents: ['ui:configure'] }).catch(err => console.error('Failed to initialize Mods Server Channel in App.vue:', err))
@@ -115,15 +114,6 @@ onMounted(async () => {
 onUnmounted(() => {
   contextBridgeStore.dispose()
 })
-
-// Handle first-time setup events
-function handleSetupConfigured() {
-  onboardingStore.markSetupCompleted()
-}
-
-function handleSetupSkipped() {
-  onboardingStore.markSetupSkipped()
-}
 </script>
 
 <template>
@@ -145,13 +135,7 @@ function handleSetupSkipped() {
     <Toaster />
   </ToasterRoot>
 
-  <!-- First Time Setup Dialog -->
-  <OnboardingDialog
-    v-model="showingSetup"
-    :extra-steps="onboardingExtraSteps"
-    @configured="handleSetupConfigured"
-    @skipped="handleSetupSkipped"
-  />
+  <!-- NOTICE: AIRI 鐨?OnboardingDialog 宸茬Щ闄わ紝棣栧惎閰嶇疆鐢便€屾ā鍨嬩笌瀵嗛挜銆嶉潰鏉胯礋璐ｃ€? -->
 
   <PerformanceOverlay />
 </template>

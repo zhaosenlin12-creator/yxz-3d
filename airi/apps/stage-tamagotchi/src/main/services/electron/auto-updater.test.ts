@@ -128,7 +128,7 @@ describe('setupAutoUpdater', () => {
     expect(service.state.diagnostics).toEqual(expect.objectContaining({
       platform: process.platform,
       arch: process.arch,
-      channel: 'latest-arm64',
+      channel: process.arch === 'arm64' ? 'latest-arm64' : 'latest-x64',
       executablePath: expect.any(String),
       logFilePath: '/tmp/airi/logs',
       isOverrideActive: false,

@@ -6,7 +6,6 @@ import InteractiveArea from '@proj-airi/stage-layouts/components/Layouts/Interac
 import MobileHeader from '@proj-airi/stage-layouts/components/Layouts/MobileHeader.vue'
 import MobileInteractiveArea from '@proj-airi/stage-layouts/components/Layouts/MobileInteractiveArea.vue'
 import workletUrl from '@proj-airi/stage-ui/workers/vad/process.worklet?worker&url'
-
 import { BackgroundProvider } from '@proj-airi/stage-layouts/components/Backgrounds'
 import { useBackgroundThemeColor } from '@proj-airi/stage-layouts/composables/theme-color'
 import { useBackgroundStore } from '@proj-airi/stage-layouts/stores/background'
@@ -19,12 +18,43 @@ import { useLive2d } from '@proj-airi/stage-ui/stores/live2d'
 import { useConsciousnessStore } from '@proj-airi/stage-ui/stores/modules/consciousness'
 import { useHearingSpeechInputPipeline } from '@proj-airi/stage-ui/stores/modules/hearing'
 import { useProvidersStore } from '@proj-airi/stage-ui/stores/providers'
+import { getYXZPrintApiBase } from '@proj-airi/stage-ui/composables/use-yxz-print-preview'
 import { useSettingsAudioDevice } from '@proj-airi/stage-ui/stores/settings'
 import { breakpointsTailwind, useBreakpoints, useMouse } from '@vueuse/core'
 import { storeToRefs } from 'pinia'
 import { computed, onMounted, onUnmounted, ref, useTemplateRef, watch } from 'vue'
+import { useRouter } from 'vue-router'
+
+import WorkspaceShell from '../components/workspace/WorkspaceShell.vue'
+import { useWorkspaceV2 } from '../modules/workspace-v2-flag'
 
 const paused = ref(false)
+
+// TODO: drop this switch with `modules/workspace-v2-flag.ts` once the tabbed
+// workspace has shipped for one release.
+const workspaceV2 = useWorkspaceV2()
+
+/**
+ * Nothing configured yet: a packaged build ships without keys, so the first
+ * launch would otherwise be a chat box that answers nothing.  The banner is the
+ * entry point to /setup -- without it the old layout has no way in at all.
+ */
+const router = useRouter()
+const needsSetup = ref(false)
+const setupDismissed = ref(false)
+
+onMounted(async () => {
+  try {
+    const response = await fetch(`${getYXZPrintApiBase()}/api/providers/config`)
+    if (!response.ok)
+      return
+    const data = await response.json() as { resolved?: Record<string, unknown>, picks?: Record<string, unknown> }
+    needsSetup.value = !data?.resolved?.chat && !Object.keys(data?.picks ?? {}).length
+  }
+  catch {
+    // Backend still starting; the settings page stays reachable by URL.
+  }
+})
 
 function handleSettingsOpen(open: boolean) {
   paused.value = open
@@ -164,15 +194,59 @@ watch([stream, () => vadLoaded.value], async ([s, loaded]) => {
       之前用 `h-100dvh of-hidden` 会把角色的脚直接裁掉，而且页面完全无法滚动。
       改成 `min-h-100dvh` + 允许纵向滚动后，超出部分可以往下滚到，
       背景层也会跟着容器一起长高，不会出现空白。
+
+      标签页工作台没有整行画布，两栏各自滚动，所以这里反而必须锁死视口高度：
+      锁不住时对话列会按消息条数长到几千像素，右侧预览被推到屏幕外面。
     -->
-    <div relative flex="~ col" z-2 min-h-100dvh w-100vw of-x-hidden>
+    <div
+      relative flex="~ col" z-2 w-100vw
+      :style="workspaceV2 ? 'overflow: clip; height: 100dvh' : ''"
+      :class="workspaceV2 ? '' : 'min-h-100dvh of-x-hidden'"
+    >
       <!-- header -->
-      <div class="px-0 py-1 md:px-3 md:py-3" w-full gap-2>
+      <!--
+        NOTICE: 标签页布局里不渲染这个全局 header。它只提供品牌与设置入口，而
+        「工作方式」条已经在最顶部，SessionPane 自己也有形象 + 名字；两者叠在一起
+        既重复，又会在窗口较矮时把品牌挤到可视区外（被裁掉半行字）。
+      -->
+      <div v-if="!workspaceV2" class="px-0 py-1 md:px-3 md:py-3" w-full gap-2>
         <Header class="hidden md:flex" />
         <MobileHeader class="flex md:hidden" />
       </div>
+
+      <!-- first run: no chat provider yet -->
+      <div
+        v-if="needsSetup && !setupDismissed && !workspaceV2"
+        class="mx-3 mb-1 flex shrink-0 items-center gap-2 rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-900 shadow-sm dark:bg-amber-950/40 dark:text-amber-200"
+        role="status"
+      >
+        <div class="i-ph:key-duotone h-4 w-4 shrink-0" aria-hidden="true" />
+        <span class="min-w-0 flex-1">
+          还没有配置对话模型，现在只能看看界面。语音和配音是内置免费的，不用配置。
+        </span>
+        <button
+          type="button"
+          class="shrink-0 rounded-lg bg-amber-500 px-2 py-1 text-white font-medium"
+          @click="router.push('/setup')"
+        >
+          去配置
+        </button>
+        <button
+          type="button"
+          class="shrink-0 rounded-lg px-2 py-1 text-amber-700/70 hover:bg-amber-100 dark:text-amber-300/70 dark:hover:bg-amber-900/40"
+          aria-label="稍后再说"
+          @click="setupDismissed = true"
+        >
+          稍后
+        </button>
+      </div>
       <!-- 活动标题层（DOM 渲染，任何分辨率都不贴边、不越界） -->
-      <div class="stage-title-layer">
+      <!--
+        TODO(P1): the event title belongs to the stage layout.  The tabbed
+        workspace has no full-bleed stage for it to sit on, so it is hidden there
+        until it moves into the header instead of floating over the chat column.
+      -->
+      <div v-if="!workspaceV2" class="stage-title-layer">
         <div class="stage-title-brand">
           <span class="stage-brand-mark">YCSL</span>
           <span class="stage-brand-slogan">数理创未来·智慧启新程</span>
@@ -184,7 +258,8 @@ watch([stream, () => vadLoaded.value], async ([s, loaded]) => {
         <div class="stage-title-year">2026</div>
       </div>
       <!-- page -->
-      <div relative flex="~ 1 row gap-y-0 gap-x-2 <md:col">
+      <WorkspaceShell v-if="workspaceV2" class="min-h-0 flex-1" />
+      <div v-else relative flex="~ 1 row gap-y-0 gap-x-2 <md:col">
         <WidgetStage
           style="--yxz-bubble-top: 12%; margin-left: 2vw"
           flex-1 min-w="1/2"

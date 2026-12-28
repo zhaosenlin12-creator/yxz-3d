@@ -5,6 +5,7 @@ import { buildYXZImageRetryUrl } from '../../composables/use-yxz-print-preview'
 
 const props = defineProps<{
   imageSrc: string
+  student?: boolean
   caption: string
 }>()
 
@@ -400,10 +401,10 @@ watch(() => props.imageSrc, loadImage)
       <span class="yxz-canvas-hint">批注后可直接做 3D，或让 AI 按批注修改一版再检查</span>
       <div class="yxz-canvas-editor-actions">
         <button type="button" :disabled="!imageReady" @click="requestRefine">
-          保存并请 AI 按批注修改
+          {{ student ? '保存为对话参考图' : '保存并请 AI 按批注修改' }}
         </button>
         <button type="button" class="yxz-canvas-primary" :disabled="!imageReady" @click="applyEdits">
-          应用批注 → 生成 3D
+          {{ student ? '保存设计' : '应用批注 → 生成 3D' }}
         </button>
       </div>
     </footer>

@@ -304,7 +304,12 @@ class WorkbenchSmokeTests(unittest.TestCase):
         self.assertEqual(self.client.get(f"/api/projects/{project_id}").status_code, 404)
 
     def test_project_rejects_invalid_ids_and_external_media_paths(self):
-        self.assertEqual(self.client.get("/api/projects/../../keys.txt").status_code, 404)
+        # The traversal must never reach a file.  A literal "../" is normalised
+        # away by the client before it reaches the route, so the encoded form is
+        # used: this one does arrive, and the route has to refuse it.
+        traversal = self.client.get("/api/projects/%2e%2e%2f%2e%2e%2fkeys.txt")
+        self.assertIn(traversal.status_code, (400, 404))
+        self.assertNotIn("minimax-key", traversal.text)
         response = self.client.post("/api/projects", json={
             "name": "unsafe",
             "messages": [],

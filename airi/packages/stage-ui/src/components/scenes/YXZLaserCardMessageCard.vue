@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import type { YXZLocalSoftware } from '../../composables/use-yxz-print-preview'
 
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 
 import { detectYXZLocalSoftware, openYXZLaserCardInSoftware } from '../../composables/use-yxz-print-preview'
+import { publishCardTab, publishPreviewTabs } from '../../composables/use-yxz-preview-tabs'
+import { useYXZWorkspaceStore } from '../../stores/workspace'
 
 const props = withDefaults(defineProps<{
   sessionId: string
@@ -46,6 +48,14 @@ async function ensureLaserTool() {
   return laserTool.value
 }
 
+/**
+ * A card that exists should also be a tab on the right, so it can be compared
+ * with the design it came from instead of living alone in a chat bubble.
+ * Harmless in the overlay layout, which renders no tab list.
+ */
+onMounted(() => publishCardTab(props.sessionId, '激光卡'))
+watch(() => props.sessionId, sessionId => publishCardTab(sessionId, '激光卡'))
+
 async function openInLaserSoftware() {
   if (toolBusy.value)
     return
@@ -73,16 +83,26 @@ async function openInLaserSoftware() {
   }
 }
 
+/**
+ * Show the card next to the artwork it came from.
+ *
+ * Was: a new browser tab on `/yxz-studio` (a second window, another first paint,
+ * and no way to see the design and the card together).  Now it is a tab.
+ */
 function openStudio() {
-  if (!props.artworkSessionId || typeof window === 'undefined')
+  if (typeof window === 'undefined')
     return
 
-  const url = new URL('/yxz-studio', window.location.origin)
-  url.searchParams.set('session', props.artworkSessionId)
-  url.searchParams.set('image', String(props.artworkImageIndex ?? 0))
-  url.searchParams.set('src', props.frontUrl)
-  url.searchParams.set('caption', props.name || '宜小智激光切剪卡片')
-  window.open(url.toString(), '_blank', 'noopener,noreferrer')
+  const store = useYXZWorkspaceStore()
+  const cardId = publishCardTab(props.sessionId, '激光卡')
+  if (props.artworkSessionId) {
+    publishPreviewTabs(props.artworkSessionId, [{
+      index: props.artworkImageIndex ?? 0,
+      src: props.frontUrl,
+      caption: props.name || '宜小智激光切割卡片',
+    }])
+  }
+  store.activate(cardId)
 }
 </script>
 

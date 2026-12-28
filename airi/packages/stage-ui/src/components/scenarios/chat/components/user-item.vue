@@ -43,7 +43,11 @@ const containerClasses = computed(() => [
 ])
 
 const boxClasses = computed(() => [
-  props.variant === 'mobile' ? 'px-2 py-2 text-sm bg-neutral-100/90 dark:bg-neutral-800/90' : 'px-3 py-3 bg-neutral-100/80 dark:bg-neutral-800/80',
+  // NOTICE: 底图是深蓝的城市夜景，原来的 neutral-100/80 在深色模式里是
+  // neutral-800/80（一片灰蓝），和背景糊在一起、字也偏暗。改成「白色玻璃 + 白字」。
+  props.variant === 'mobile'
+    ? 'px-2 py-2 text-sm bg-white/12 border border-white/20 backdrop-blur-sm text-white'
+    : 'px-3 py-3 bg-white/12 border border-white/20 backdrop-blur-sm text-white',
 ])
 const copyText = computed(() => getChatHistoryItemCopyText(props.message as ChatHistoryItem))
 </script>
@@ -67,7 +71,7 @@ const copyText = computed(() => getChatHistoryItemCopyText(props.message as Chat
           ]"
         >
           <div>
-            <span text-sm text="black/60 dark:white/65" font-normal class="inline <sm:hidden">{{ label }}</span>
+            <span text-sm text="white/60" font-normal class="inline <sm:hidden">{{ label }}</span>
           </div>
           <MarkdownRenderer
             :content="content as string"

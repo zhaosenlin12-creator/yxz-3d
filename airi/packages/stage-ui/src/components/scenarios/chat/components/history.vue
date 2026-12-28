@@ -127,6 +127,13 @@ function emitCreationAction(event: 'adoptCreation' | 'redescribeCreation', messa
   <div ref="chatHistoryRef" v-auto-animate flex="~ col" relative h-full w-full overflow-y-auto rounded-xl px="<sm:2" py="<sm:2" :class="variant === 'mobile' ? 'gap-1' : 'gap-2'">
     <template v-for="(message, index) in renderMessages" :key="getChatHistoryItemKey(message, index)">
       <div
+        v-memo="[
+          message,
+          message.role,
+          index === renderMessages.length - 1 ? props.streamingMessage : null,
+          index === renderMessages.length - 1 ? props.sending : false,
+          variant,
+        ]"
         :data-chat-message-index="index"
         :data-chat-message-key="String(getChatHistoryItemKey(message, index))"
         :data-chat-message-role="message.role"

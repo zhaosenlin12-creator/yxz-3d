@@ -96,7 +96,7 @@ function formatSize(bytes: number) {
         <span>宜小智</span>
         <strong>真实场景 · 高斯泼溅</strong>
       </div>
-      <RouterLink to="/yxz-studio">← 返回创作工作室</RouterLink>
+      <RouterLink to="/">← 返回对话</RouterLink>
     </header>
 
     <section class="yxz-scene-panel">
@@ -142,8 +142,8 @@ function formatSize(bytes: number) {
 .yxz-scene-page {
   min-height: 100dvh;
   padding: 1.2rem;
-  background: linear-gradient(150deg, #f5fcff, #e5f7fd);
-  color: #15547c;
+  background: linear-gradient(160deg, #071a3c, #0b2a5c);
+  color: rgba(255, 255, 255, .92);
 }
 
 .yxz-scene-header {
@@ -156,23 +156,23 @@ function formatSize(bytes: number) {
 }
 
 .yxz-scene-header div { display: flex; flex-direction: column; gap: .2rem; }
-.yxz-scene-header span { color: #087eae; font-size: .78rem; }
+.yxz-scene-header span { color: #9BD7FF; font-size: .78rem; }
 .yxz-scene-header strong { font-size: 1.25rem; }
-.yxz-scene-header a { color: #087eae; text-decoration: underline; }
+.yxz-scene-header a { color: #9BD7FF; text-decoration: underline; }
 
 .yxz-scene-panel {
   max-width: 72rem;
   margin: 0 auto;
   border: 1px solid #b5dce9;
   border-radius: 1.2rem;
-  background: #fff;
+  background: rgba(255, 255, 255, .08);
   padding: 1.2rem 1.4rem 1.4rem;
   box-shadow: 0 12px 34px rgba(25, 110, 150, .1);
 }
 
 .yxz-scene-lead {
   margin: 0 0 1rem;
-  color: #3d6b86;
+  color: rgba(255, 255, 255, .7);
   font-size: .92rem;
   line-height: 1.6;
 }
@@ -186,16 +186,16 @@ function formatSize(bytes: number) {
   min-height: 8.5rem;
   border: 2px dashed #8fcde6;
   border-radius: 1rem;
-  background: #f3fbfe;
+  background: rgba(255, 255, 255, .06);
   padding: 1.4rem;
   cursor: pointer;
   text-align: center;
 }
 
-.yxz-scene-drop.is-dragging { border-color: #087eae; background: #e4f6fd; }
+.yxz-scene-drop.is-dragging { border-color: #9BD7FF; background: rgba(46, 125, 255, .22); }
 .yxz-scene-drop input { display: none; }
 .yxz-scene-drop strong { font-size: 1rem; }
-.yxz-scene-drop small { color: #6b8798; font-size: .82rem; }
+.yxz-scene-drop small { color: rgba(255, 255, 255, .55); font-size: .82rem; }
 
 .yxz-scene-actions {
   display: flex;
@@ -207,17 +207,17 @@ function formatSize(bytes: number) {
 .yxz-scene-actions button {
   border: 0;
   border-radius: 8px;
-  background: #087eae;
+  background: #2E7DFF;
   color: #fff;
   padding: .6rem 1.2rem;
   font-size: .9rem;
   cursor: pointer;
 }
 
-.yxz-scene-actions button:disabled { background: #9fc4d6; cursor: not-allowed; }
-.yxz-scene-actions a { color: #087eae; font-size: .86rem; text-decoration: underline; }
+.yxz-scene-actions button:disabled { background: rgba(255, 255, 255, .2); cursor: not-allowed; }
+.yxz-scene-actions a { color: #9BD7FF; font-size: .86rem; text-decoration: underline; }
 
-.yxz-scene-error { margin: .8rem 0 0; color: #b34646; font-size: .88rem; }
+.yxz-scene-error { margin: .8rem 0 0; color: #FF9A9A; font-size: .88rem; }
 
 .yxz-scene-viewer {
   max-width: 72rem;

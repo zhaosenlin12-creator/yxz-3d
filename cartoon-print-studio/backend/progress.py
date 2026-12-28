@@ -13,7 +13,7 @@ engine chatter, so the wording of ``message`` may stay technical.
 """
 import json, os, time, threading
 
-DATA = os.path.join(os.environ.get("CARTOON_ROOT") or os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
+DATA = os.environ.get("CARTOON_DATA_DIR") or os.path.join(os.environ.get("CARTOON_ROOT") or os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
 
 # Internal phase ids -> user-facing wording.  The frontend renders ``message``
 # directly, so anything leaking an engine name / internal slug here would show
@@ -34,6 +34,9 @@ DEFAULT_PHASE_LABEL = "正在处理…"
 class Progress:
     _locks = {}
     _lock_global = threading.Lock()
+    # 每个会话最后一个事件的时间戳。时间戳必须严格递增：读取端用
+    # ``ts > since`` 过滤，同一毫秒里两个事件共用 ts 会让后一个永远读不到。
+    _last_ts = {}
 
     def __init__(self, sid: str, phase: str, reset: bool = False):
         self.sid = sid
@@ -52,16 +55,22 @@ class Progress:
         self.emit("start", 0, PHASE_LABELS.get(phase, DEFAULT_PHASE_LABEL))
 
     def emit(self, step: str, percent: int, message: str, stage: str = ""):
-        line = {
-            "ts": round(time.time(), 3),
-            "phase": self.phase,
-            "step": step,
-            "percent": max(0, min(100, int(percent))),
-            "message": message,
-        }
-        if stage:
-            line["stage"] = stage
         with self._lock:
+            ts_ms = round(time.time() * 1000)
+            last_ms = round(Progress._last_ts.get(self.sid, 0) * 1000)
+            if ts_ms <= last_ms:
+                ts_ms = last_ms + 1
+            ts = ts_ms / 1000
+            Progress._last_ts[self.sid] = ts
+            line = {
+                "ts": ts,
+                "phase": self.phase,
+                "step": step,
+                "percent": max(0, min(100, int(percent))),
+                "message": message,
+            }
+            if stage:
+                line["stage"] = stage
             with open(self.path, "a", encoding="utf-8") as f:
                 f.write(json.dumps(line, ensure_ascii=False) + "\n")
                 f.flush()

@@ -27,6 +27,7 @@ sys.path.insert(0, str(WORKTREE / "backend"))
 
 import provider_health
 import server
+import routers.three_d as three_d
 
 
 def _png_bytes(color=(10, 120, 200)) -> bytes:
@@ -95,20 +96,62 @@ class BuildChainTests(unittest.TestCase):
         previews.mkdir(parents=True, exist_ok=True)
         (previews / "img_0.png").write_bytes(_png_bytes())
 
+    def test_upload_describes_only_on_request(self):
+        with patch("llm_client.vision_chat", return_value="小猫在挥手") as vision:
+            for enabled in (False, True):
+                response = self.client.post("/api/upload-image", files={
+                    "image": ("pic.png", _png_bytes(), "image/png"),
+                }, data={"describe": str(enabled).lower()})
+                self.assertEqual(response.status_code, 201)
+                self.assertEqual(vision.call_count, int(enabled))
+            self.assertEqual(response.json()["description"], "小猫在挥手")
+
+    def test_reference_preview_keeps_the_original_and_reports_each_view(self):
+        import routers.previews as previews
+        reference = Path(previews.session_dir(self.sid)) / "previews" / "img_0.png"
+        reference.parent.mkdir(exist_ok=True)
+        reference.write_bytes(_png_bytes())
+        with patch.object(previews.api_image, "edit_previews",
+                          return_value=[(_png_bytes((212, 80, 20)), "image-ref")]), \
+             patch.object(previews, "_english_render_prompt", return_value="blue cat"):
+            response = self.client.post("/api/previews/from-image", json={
+                "session_id": self.sid, "prompt": "蓝猫", "n": 3,
+            })
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([item["index"] for item in response.json()["previews"]], [1, 2, 3])
+        self.assertEqual(reference.read_bytes(), _png_bytes())
+        steps = {row["step"] for row in previews.progress.read(self.sid)}
+        self.assertTrue({"ready-1", "ready-2", "ready-3"} <= steps)
+
+    def test_cloud_build_publishes_a_local_draft_before_the_engine(self):
+        from PIL import Image, ImageDraw
+        root = Path(three_d.session_dir(self.sid))
+        reference = root / "previews" / "img_0.png"
+        reference.parent.mkdir(exist_ok=True)
+        picture = Image.new("RGB", (160, 160), "white")
+        ImageDraw.Draw(picture).ellipse((18, 18, 142, 142), fill="blue")
+        picture.save(reference)
+
+        def fake_engine(*args):
+            self.assertEqual((root / "draft" / "mesh.glb").read_bytes()[:4], b"glTF")
+            self.assertIn("outline-ready", [row["step"] for row in three_d.progress.read(self.sid)])
+            return {"session_id": self.sid, "model_url": "/demo.glb"}
+
+        with patch.object(three_d, "_run_build_engine", side_effect=fake_engine):
+            response = self.client.post("/api/3d_build", json={"session_id": self.sid, "image_index": 0})
+        self.assertEqual(response.status_code, 200)
+
     def test_a_failing_engine_does_not_stop_the_chain(self):
-        """The cloud engines fail, the local relief engine answers."""
+        """Tripo 失败后继续走本地彩色 3D，最后落到立体浮雕。"""
         with ExitStack() as stack:
             stack.enter_context(patch.object(
-                server, "to_3d_tripo",
+                three_d, "to_3d_tripo",
                 side_effect=server.HTTPException(500, "boom")))
             stack.enter_context(patch.object(
-                server, "to_3d_hycloud",
-                side_effect=server.HTTPException(503, "boom")))
-            stack.enter_context(patch.object(
-                server, "to_3d_v2",
+                three_d, "to_3d_v2",
                 side_effect=server.HTTPException(501, "not installed")))
             cartoon = stack.enter_context(patch.object(
-                server, "to_3d_cartoon",
+                three_d, "to_3d_cartoon",
                 return_value={
                     "session_id": self.sid,
                     "model_url": f"/api/data/{self.sid}/model/mesh.glb",
@@ -123,21 +166,21 @@ class BuildChainTests(unittest.TestCase):
         self.assertEqual(payload["session_id"], self.sid)
         self.assertTrue(cartoon.called)
         chain = [item["engine"] for item in payload["engine_chain"]]
-        self.assertEqual(chain[:3], ["tripo", "hycloud", "v2"])
+        self.assertEqual(chain[:2], ["tripo", "v2"])
 
     def test_a_known_dead_provider_is_skipped(self):
         """A provider on cooldown must not be called at all."""
         provider_health.report_failure("tripo3d", "network", "dns")
         with ExitStack() as stack:
             tripo = stack.enter_context(patch.object(
-                server, "to_3d_tripo",
+                three_d, "to_3d_tripo",
                 side_effect=AssertionError("must be skipped")))
-            hycloud = stack.enter_context(patch.object(
-                server, "to_3d_hycloud",
+            v2 = stack.enter_context(patch.object(
+                three_d, "to_3d_v2",
                 return_value={
                     "session_id": self.sid,
                     "model_url": f"/api/data/{self.sid}/model/mesh.glb",
-                    "engine": "hunyuan3d-cloud",
+                    "engine": "local-v2",
                 }))
             response = self.client.post("/api/3d_build", json={
                 "session_id": self.sid,
@@ -145,7 +188,7 @@ class BuildChainTests(unittest.TestCase):
             })
         self.assertEqual(response.status_code, 200)
         self.assertFalse(tripo.called)
-        self.assertTrue(hycloud.called)
+        self.assertTrue(v2.called)
         chain = response.json().get("engine_chain") or []
         self.assertEqual(chain[0]["engine"], "tripo")
         self.assertTrue(chain[0].get("skipped"))
@@ -155,7 +198,7 @@ class BuildChainTests(unittest.TestCase):
         """The canvas edit used to reach only the relief engine."""
         with ExitStack() as stack:
             tripo = stack.enter_context(patch.object(
-                server, "to_3d_tripo",
+                three_d, "to_3d_tripo",
                 return_value={
                     "session_id": self.sid,
                     "model_url": f"/api/data/{self.sid}/model/mesh.glb",
@@ -172,7 +215,7 @@ class BuildChainTests(unittest.TestCase):
         self.assertTrue(edited.is_file())
 
     def test_a_missing_preview_is_reported_once(self):
-        with patch.object(server, "to_3d_tripo",
+        with patch.object(three_d, "to_3d_tripo",
                           side_effect=AssertionError("no engine may run")) as tripo:
             response = self.client.post("/api/3d_build", json={
                 "session_id": "chain-test-missing",

@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import type { DuckDBWasmDrizzleDatabase } from '@proj-airi/drizzle-duckdb-wasm'
 import type { Live2DLipSync, Live2DLipSyncOptions } from '@proj-airi/model-driver-lipsync'
 import type { Profile } from '@proj-airi/model-driver-lipsync/shared/wlipsync'
 import type { SpeechProviderWithExtraOptions } from '@xsai-ext/providers/utils'
@@ -10,13 +9,11 @@ import type { YXZPetFlourish } from '../../composables/use-yxz-pet-motion'
 import type { EmotionPayload } from '../../constants/emotions'
 
 import { errorMessageFrom } from '@moeru/std'
-import { drizzle } from '@proj-airi/drizzle-duckdb-wasm'
-import { getImportUrlBundles } from '@proj-airi/drizzle-duckdb-wasm/bundles/import-url-browser'
 import { createLive2DLipSync } from '@proj-airi/model-driver-lipsync'
 import { wlipsyncProfile } from '@proj-airi/model-driver-lipsync/shared/wlipsync'
 import { createPlaybackManager, createSpeechPipeline, createTtsSegmentStream } from '@proj-airi/pipelines-audio'
 import { Live2DScene, useLive2d } from '@proj-airi/stage-ui-live2d'
-import { ThreeScene, YXZProceduralScene, YXZRealModelScene } from '@proj-airi/stage-ui-three'
+import { ThreeScene, YXZProceduralScene } from '@proj-airi/stage-ui-three'
 import { animations } from '@proj-airi/stage-ui-three/assets/vrm'
 import { createQueue } from '@proj-airi/stream-kit'
 import { useBroadcastChannel } from '@vueuse/core'
@@ -43,6 +40,7 @@ import { useSpeechStore } from '../../stores/modules/speech'
 import { useProvidersStore } from '../../stores/providers'
 import { useSettings } from '../../stores/settings'
 import { useSpeechRuntimeStore } from '../../stores/speech-runtime'
+import { useYXZWorkspaceStore } from '../../stores/workspace'
 import { createTtsBudgetSignal, TtsProviderScheduler } from '../../utils/tts-provider-scheduling'
 import { shouldRunLive2dLipSyncLoop } from './runtime'
 
@@ -56,13 +54,21 @@ const props = withDefaults(defineProps<{
 
 const componentState = defineModel<'pending' | 'loading' | 'mounted'>('state', { default: 'pending' })
 
-const db = ref<DuckDBWasmDrizzleDatabase>()
+// NOTE: this component used to open a DuckDB-wasm database here and run
+// `CREATE TABLE memory_test (vec FLOAT[768])` -- the embeddings experiment
+// whose INSERT was commented out two hundred lines below. Nothing ever read
+// that table, but the import pulled ~98 MB of DuckDB wasm into every build
+// (three engine binaries: mvp / eh / coi). Removed; if vector memory comes
+// back it belongs in its own lazily-loaded module, not in the stage.
 // const transformersProvider = createTransformers({ embedWorkerURL })
 
 const vrmViewerRef = ref<InstanceType<typeof ThreeScene>>()
 const live2dSceneRef = ref<InstanceType<typeof Live2DScene>>()
 
 const settingsStore = useSettings()
+// In the tabbed layout the previews are tabs, so the floating panel here would
+// be a second copy of the same thing.
+const workspaceStore = useYXZWorkspaceStore()
 const {
   stageModelRenderer,
   stageViewControlsEnabled,
@@ -664,8 +670,7 @@ let currentChatIntent: ReturnType<typeof speechRuntimeStore.openIntent> | null =
 const assistantResponseText = ref('')
 const welcomeSpeechBusy = ref(false)
 const welcomeSpeechNeedsGesture = ref(false)
-const yxzRealModelFailed = ref(false)
-// The sprite pet is the character the stage shows; the model is the
+// The sprite pet is the character the stage shows; the procedural scene is the
 // fallback for a stage that cannot draw it.
 const yxzPetFailed = ref(false)
 
@@ -828,8 +833,6 @@ if (typeof window !== 'undefined') {
 
 onMounted(async () => {
   window.addEventListener('yxz:chat-recovery', handleYXZChatRecovery)
-  db.value = drizzle({ connection: { bundles: getImportUrlBundles() } })
-  await db.value.execute(`CREATE TABLE memory_test (vec FLOAT[768]);`)
   if (stageModelSelected.value === 'preset-yxz')
     setTimeout(() => void speakYXZWelcome(), 180)
 })
@@ -876,7 +879,6 @@ onUnmounted(() => {
 })
 
 watch(stageModelSelected, () => {
-  yxzRealModelFailed.value = false
   yxzPetFailed.value = false
 })
 
@@ -942,21 +944,8 @@ defineExpose({
         :scale="scale"
         @error="yxzPetFailed = true"
       />
-      <YXZRealModelScene
-        v-if="stageModelRenderer === 'image' && stageModelSelected === 'preset-yxz' && showStage && yxzPetFailed && !yxzRealModelFailed"
-        v-model:state="componentState"
-        min-w="50% <lg:full" min-h="100 sm:100"
-        h-full w-full flex-1
-        :status="yxzInteractionStatus"
-        :speaking-level="mouthOpenSize"
-        :paused="paused"
-        :x-offset="xOffset"
-        :y-offset="yOffset"
-        :scale="scale"
-        @error="yxzRealModelFailed = true"
-      />
       <YXZProceduralScene
-        v-if="stageModelRenderer === 'image' && stageModelSelected === 'preset-yxz' && showStage && yxzRealModelFailed"
+        v-if="stageModelRenderer === 'image' && stageModelSelected === 'preset-yxz' && showStage && yxzPetFailed"
         v-model:state="componentState"
         min-w="50% <lg:full" min-h="100 sm:100"
         h-full w-full flex-1
@@ -986,7 +975,7 @@ defineExpose({
         @error="console.error"
       />
       <YXZPrintPreviewPanel
-        v-if="stageModelRenderer === 'image' && showStage"
+        v-if="stageModelRenderer === 'image' && showStage && !workspaceStore.v2Active"
         @status="setYXZInteractionStatus"
       />
     </div>

@@ -18,6 +18,7 @@ import {
   previewImageSrc,
 } from '../../composables/use-yxz-print-preview'
 import { getYXZRequirementNextQuestion, useYXZRequirementMemory } from '../../composables/use-yxz-requirement-memory'
+import { publishPreviewTabs } from '../../composables/use-yxz-preview-tabs'
 import { useChatSessionStore } from '../../stores/chat/session-store'
 
 const emit = defineEmits<{
@@ -297,6 +298,10 @@ async function generatePreview() {
       src: previewImageSrc(item),
       caption: item.caption ?? `方案 ${item.index + 1}`,
     }))
+    // The tabbed workspace shows each design at full size; publishing here is
+    // what makes "compare four options" possible.  Harmless in the overlay
+    // layout, where nothing renders the tab list.
+    publishPreviewTabs(sessionId.value, previews.value)
     selectedIndex.value = result.previews[0]?.index
     model.value = undefined
     void persistCreation('preview')
@@ -381,15 +386,6 @@ onUnmounted(() => controller.value?.abort())
           <small>聊天负责沟通，这里负责设计、画布编辑和 3D 文件输出</small>
         </div>
         <div class="yxz-print-header-actions">
-          <a
-            v-if="sessionId"
-            class="yxz-print-open-studio"
-            :href="`/yxz-studio?session=${encodeURIComponent(sessionId)}`"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            在新标签页打开创作面板 ↗
-          </a>
           <button type="button" class="yxz-print-memory-clear" @click="clearRequirementMemory">
             清除记忆
           </button>

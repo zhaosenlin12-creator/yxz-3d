@@ -43,6 +43,19 @@ def _run_worker(
     timeout_s: int,
     log_dir: str,
 ) -> dict:
+    # NOTICE: in a frozen build (PyInstaller) `sys.executable` is the app's own
+    # exe, so `[sys.executable, "<worker>.py", ...]` re-launches the *server*
+    # instead of the worker -- and the new server probes again, which spawns
+    # another one.  Observed on 2026-12-14: 73 backend instances and 70 listening
+    # ports from a single double-click.  Local inference is not bundled anyway
+    # (torch is excluded from the package), so answer honestly and return.
+    if getattr(sys, "frozen", False):
+        return {
+            "available": False,
+            "ready": False,
+            "reason": "本版本不含本地推理（torch 未打包），使用云端通道",
+        }
+
     with tempfile.TemporaryDirectory(prefix="cartoon-mesh-") as scratch:
         payload_path = os.path.join(scratch, "payload.json")
         result_path = os.path.join(scratch, "result.json")

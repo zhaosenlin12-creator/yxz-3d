@@ -1,375 +1,126 @@
 <script setup lang="ts">
-import { onUnmounted, ref } from 'vue'
-import { toast } from 'vue-sonner'
+import { onMounted, onUnmounted, ref } from 'vue'
 
-const emit = defineEmits<{
-  (e: 'confirm', imageDataUrl: string, blob: Blob): void
-  (e: 'cancel'): void
-}>()
+const emit = defineEmits<{ confirm: [imageDataUrl: string, blob: Blob], cancel: [], pick: [] }>()
+const video = ref<HTMLVideoElement>()
+const shot = ref('')
+const ready = ref(false)
+const error = ref('')
+const devices = ref<MediaDeviceInfo[]>([])
+const selected = ref('')
+let stream: MediaStream | undefined
+let generation = 0
 
-const videoRef = ref<HTMLVideoElement>()
-const canvasRef = ref<HTMLCanvasElement>()
-const capturedImage = ref<string>()
-const isCameraActive = ref(false)
-const isLoading = ref(false)
-let stream: MediaStream | null = null
+function release() {
+  generation++
+  ready.value = false
+  stream?.getTracks().forEach(t => t.stop())
+  stream = undefined
+  if (video.value)
+    video.value.srcObject = null
+}
 
-async function startCamera() {
-  if (isLoading.value)
-    return
-
-  isLoading.value = true
-
+async function start() {
+  release()
+  error.value = ''
+  shot.value = ''
+  const id = generation
   try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      video: {
-        width: { ideal: 1280, max: 1920 },
-        height: { ideal: 720, max: 1080 },
-        facingMode: 'user', // 前置摄像头
-      },
+    const next = await navigator.mediaDevices.getUserMedia({
       audio: false,
+      video: {
+        width: { ideal: 1600 }, height: { ideal: 1200 },
+        ...(selected.value ? { deviceId: { exact: selected.value } } : { facingMode: { ideal: 'environment' } }),
+      },
     })
-
-    if (videoRef.value) {
-      videoRef.value.srcObject = stream
-      isCameraActive.value = true
-      toast.success('摄像头已打开')
+    if (id !== generation || !video.value) {
+      next.getTracks().forEach(t => t.stop())
+      return
     }
+    stream = next
+    video.value.srcObject = next
+    const track = next.getVideoTracks()[0]
+    selected.value = track.getSettings().deviceId ?? ''
+    track.onended = () => {
+      if (id === generation) {
+        release()
+        error.value = '摄像头断开了，请重新连接。'
+      }
+    }
+    devices.value = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput')
   }
-  catch (error: any) {
-    console.error('无法访问摄像头:', error)
-    const errorMessage = error.name === 'NotAllowedError'
-      ? '摄像头权限被拒绝，请在浏览器设置中允许访问摄像头'
-      : '无法访问摄像头，请检查设备连接'
-    toast.error(errorMessage)
-  }
-  finally {
-    isLoading.value = false
+  catch (ex) {
+    if (generation !== id)
+      return
+    release()
+    error.value = (ex as DOMException).name === 'NotAllowedError'
+      ? '没有摄像头权限。请在系统或浏览器设置里允许使用摄像头。'
+      : '摄像头不可用。检查连接，或关闭其他正在拍照的应用。'
   }
 }
 
 function capture() {
-  if (!videoRef.value || !canvasRef.value)
+  const el = video.value
+  if (!el?.videoWidth || !el.videoHeight || !ready.value)
     return
-
-  const video = videoRef.value
-  const canvas = canvasRef.value
-
-  // 设置画布尺寸与视频一致
-  canvas.width = video.videoWidth
-  canvas.height = video.videoHeight
-
-  const ctx = canvas.getContext('2d')
-  if (!ctx)
-    return
-
-  // 绘制当前帧到画布
-  ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
-
-  // 转换为 data URL
-  capturedImage.value = canvas.toDataURL('image/jpeg', 0.9)
-
-  // 停止摄像头
-  stopCamera()
-
-  toast.success('照片已拍摄')
-}
-
-function retake() {
-  capturedImage.value = undefined
-  startCamera()
-}
-
-function stopCamera() {
-  if (stream) {
-    stream.getTracks().forEach(track => track.stop())
-    stream = null
-    isCameraActive.value = false
-  }
+  const canvas = document.createElement('canvas')
+  canvas.width = el.videoWidth
+  canvas.height = el.videoHeight
+  canvas.getContext('2d')?.drawImage(el, 0, 0)
+  shot.value = canvas.toDataURL('image/jpeg', 0.94)
+  release()
 }
 
 async function confirm() {
-  if (!capturedImage.value)
-    return
-
-  try {
-    // 将 data URL 转换为 Blob
-    const response = await fetch(capturedImage.value)
-    const blob = await response.blob()
-
-    emit('confirm', capturedImage.value, blob)
-  }
-  catch (error) {
-    console.error('图片处理失败:', error)
-    toast.error('图片处理失败，请重试')
-  }
+  const url = shot.value
+  if (url)
+    emit('confirm', url, await (await fetch(url)).blob())
 }
-
-function cancel() {
-  stopCamera()
-  emit('cancel')
+function escape(e: KeyboardEvent) {
+  if (e.key === 'Escape')
+    emit('cancel')
 }
-
-// 组件卸载时清理资源
-onUnmounted(() => {
-  stopCamera()
+onMounted(() => {
+  window.addEventListener('keydown', escape)
+  void start()
 })
-
-// 自动启动摄像头
-startCamera()
+onUnmounted(() => {
+  window.removeEventListener('keydown', escape)
+  release()
+})
 </script>
 
 <template>
-  <div class="camera-capture">
-    <!-- 摄像头预览区域 -->
-    <div class="preview-area">
-      <!-- 视频流 -->
-      <video
-        v-show="isCameraActive && !capturedImage"
-        ref="videoRef"
-        autoplay
-        playsinline
-        class="video-preview"
-      />
-
-      <!-- 隐藏的画布用于捕获帧 -->
-      <canvas ref="canvasRef" style="display: none" />
-
-      <!-- 拍摄的照片预览 -->
-      <img
-        v-if="capturedImage"
-        :src="capturedImage"
-        alt="Captured"
-        class="image-preview"
-      >
-
-      <!-- 加载状态 -->
-      <div v-if="isLoading" class="loading-overlay">
-        <div class="spinner" />
-        <p>正在打开摄像头...</p>
-      </div>
-
-      <!-- 提示信息 -->
-      <div v-if="!isCameraActive && !capturedImage && !isLoading" class="hint">
-        <p>📷 准备拍照</p>
-        <p class="hint-text">
-          点击下方按钮开始
-        </p>
-      </div>
+  <section class="camera" role="dialog" aria-label="拍照创作">
+    <div class="frame">
+      <video v-show="!shot" ref="video" autoplay muted playsinline @playing="ready = Boolean(stream && video?.videoWidth)" />
+      <img v-if="shot" :src="shot" alt="刚拍的照片">
+      <p v-else-if="!ready" role="status">{{ error || '正在打开摄像头，请允许拍照…' }}</p>
     </div>
-
-    <!-- 控制按钮 -->
-    <div class="controls">
-      <!-- 开始拍照 -->
-      <button
-        v-if="!isCameraActive && !capturedImage"
-        class="btn btn-primary"
-        :disabled="isLoading"
-        @click="startCamera"
-      >
-        <span class="icon">📷</span>
-        <span>打开摄像头</span>
-      </button>
-
-      <!-- 拍照 -->
-      <button
-        v-if="isCameraActive && !capturedImage"
-        class="btn btn-capture"
-        @click="capture"
-      >
-        <span class="icon">📸</span>
-        <span>拍照</span>
-      </button>
-
-      <!-- 重拍 -->
-      <button
-        v-if="capturedImage"
-        class="btn btn-secondary"
-        @click="retake"
-      >
-        <span class="icon">🔄</span>
-        <span>重拍</span>
-      </button>
-
-      <!-- 确认使用 -->
-      <button
-        v-if="capturedImage"
-        class="btn btn-primary"
-        @click="confirm"
-      >
-        <span class="icon">✅</span>
-        <span>确认使用</span>
-      </button>
-
-      <!-- 取消 -->
-      <button
-        class="btn btn-text"
-        @click="cancel"
-      >
-        取消
-      </button>
+    <p>只拍作品，放在画面中间。选好后再点「使用照片」。</p>
+    <select v-if="!shot && devices.length > 1" v-model="selected" aria-label="选择摄像头" @change="start">
+      <option v-for="d in devices" :key="d.deviceId" :value="d.deviceId">{{ d.label }}</option>
+    </select>
+    <div class="buttons">
+      <button @click="emit('cancel')">取消</button>
+      <button v-if="shot" @click="start">重拍</button>
+      <button v-if="shot" class="primary" @click="confirm">使用照片</button>
+      <button v-else-if="!error" class="primary" :disabled="!ready" @click="capture">拍下照片</button>
+      <template v-else>
+        <button @click="start">再试一次</button>
+        <button class="primary" @click="emit('pick')">改用图片</button>
+      </template>
     </div>
-  </div>
+  </section>
 </template>
 
 <style scoped>
-.camera-capture {
-  display: flex;
-  flex-direction: column;
-  gap: 1.5rem;
-  width: 100%;
-  max-width: 640px;
-  margin: 0 auto;
-}
-
-.preview-area {
-  position: relative;
-  width: 100%;
-  aspect-ratio: 4 / 3;
-  background: #000;
-  border-radius: 12px;
-  overflow: hidden;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.video-preview,
-.image-preview {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-
-.loading-overlay {
-  position: absolute;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.8);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 1rem;
-  color: white;
-}
-
-.spinner {
-  width: 40px;
-  height: 40px;
-  border: 4px solid rgba(255, 255, 255, 0.3);
-  border-top-color: white;
-  border-radius: 50%;
-  animation: spin 1s linear infinite;
-}
-
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-.hint {
-  text-align: center;
-  color: rgba(255, 255, 255, 0.9);
-}
-
-.hint p:first-child {
-  font-size: 3rem;
-  margin: 0 0 0.5rem 0;
-}
-
-.hint-text {
-  font-size: 0.875rem;
-  color: rgba(255, 255, 255, 0.7);
-  margin: 0;
-}
-
-.controls {
-  display: flex;
-  gap: 0.75rem;
-  flex-wrap: wrap;
-  justify-content: center;
-}
-
-.btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.5rem;
-  padding: 0.75rem 1.5rem;
-  border: none;
-  border-radius: 8px;
-  font-size: 1rem;
-  font-weight: 500;
-  cursor: pointer;
-  transition: all 0.2s;
-}
-
-.btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.btn-primary {
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-  color: white;
-}
-
-.btn-primary:hover:not(:disabled) {
-  transform: translateY(-2px);
-  box-shadow: 0 4px 12px rgba(102, 126, 234, 0.4);
-}
-
-.btn-capture {
-  background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%);
-  color: white;
-  padding: 1rem 2rem;
-  font-size: 1.125rem;
-}
-
-.btn-capture:hover {
-  transform: scale(1.05);
-  box-shadow: 0 6px 20px rgba(245, 87, 108, 0.4);
-}
-
-.btn-secondary {
-  background: #f3f4f6;
-  color: #374151;
-}
-
-.btn-secondary:hover {
-  background: #e5e7eb;
-}
-
-.btn-text {
-  background: transparent;
-  color: #6b7280;
-}
-
-.btn-text:hover {
-  color: #374151;
-}
-
-.icon {
-  font-size: 1.25em;
-}
-
-@media (max-width: 640px) {
-  .camera-capture {
-    max-width: 100%;
-  }
-
-  .preview-area {
-    border-radius: 8px;
-  }
-
-  .btn {
-    font-size: 0.875rem;
-    padding: 0.625rem 1.25rem;
-  }
-
-  .btn-capture {
-    font-size: 1rem;
-    padding: 0.875rem 1.75rem;
-  }
-}
+.camera{display:grid;gap:14px;text-align:center}
+.frame{height:min(52vh,430px);border-radius:18px;background:#152844;display:grid;place-items:center;overflow:hidden;position:relative;color:white}
+video,img{position:absolute;width:100%;height:100%;object-fit:contain}
+.frame p{position:relative;max-width:80%}
+.buttons{display:flex;justify-content:center;gap:10px;flex-wrap:wrap}
+button,select{background:#edf2ff;color:#344981;border-radius:14px;padding:11px 20px;font-size:16px;font-weight:600;cursor:pointer}
+.primary{background:#3c60e5;color:white}
+button:disabled{opacity:.5}
 </style>

@@ -65,6 +65,7 @@ async function writeManifest(params: { dir: string, name: string, entrypoint: st
     apiVersion: 'v1',
     kind: 'manifest.plugin.airi.moeru.ai',
     name: params.name,
+    permissions: {},
     entrypoints: {
       electron: params.entrypoint,
     },

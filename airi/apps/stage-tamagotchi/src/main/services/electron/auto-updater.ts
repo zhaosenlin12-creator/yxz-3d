@@ -15,7 +15,6 @@ import { errorMessageFrom, tryCatch } from '@moeru/std'
 import { committerDate } from '~build/git'
 import { app } from 'electron'
 import { Semaphore } from 'es-toolkit'
-import { isWindows } from 'std-env'
 
 import {
   autoUpdater as autoUpdaterEventa,
@@ -179,7 +178,7 @@ export function setupAutoUpdater(): AutoUpdater {
       await semaphore.acquire()
 
       try {
-        if (isWindows)
+        if (process.platform === 'win32')
           autoUpdater.quitAndInstall(true, true)
         else
           autoUpdater.quitAndInstall()

@@ -1,4 +1,4 @@
-<script setup lang="ts">
+﻿<script setup lang="ts">
 import type { ChatAssistantMessage, ChatHistoryItem, ChatSlices, ChatSlicesText } from '../../../../types/chat'
 
 import { isStageCapacitor, isStageWeb } from '@proj-airi/stage-shared'
@@ -74,7 +74,11 @@ const toolPending = computed(() => {
 })
 const containerClass = computed(() => props.variant === 'mobile' ? 'mr-0' : 'mr-12')
 const boxClasses = computed(() => [
-  props.variant === 'mobile' ? 'px-2 py-2 text-sm bg-primary-50/90 dark:bg-primary-950/90' : 'px-3 py-3 bg-primary-50/80 dark:bg-primary-950/80',
+  // NOTICE: 深色模式下原来是 primary-950/80（暗青），在深蓝底图上看不出边界。
+  // 改成白色玻璃 + 白字，气泡从背景里浮起来。
+  props.variant === 'mobile'
+    ? 'px-2 py-2 text-sm bg-white/10 border border-white/15 backdrop-blur-sm text-white/95'
+    : 'px-3 py-3 bg-white/10 border border-white/15 backdrop-blur-sm text-white/95',
 ])
 const copyText = computed(() => getChatHistoryItemCopyText(props.message as ChatHistoryItem))
 const creation = computed(() => props.message.yxzCreation)
@@ -102,7 +106,7 @@ const hideInternalFailure = computed(() => !creation.value && !laserCard.value
       <template #default="{ setMeasuredElement }">
         <div
           :ref="setMeasuredElement"
-          flex="~ col" shadow="sm primary-200/50 dark:none"
+          flex="~ col" shadow="sm black/20"
           min-w-20 rounded-xl h="unset <sm:fit"
           :class="[
             boxClasses,
@@ -110,9 +114,9 @@ const hideInternalFailure = computed(() => !creation.value && !laserCard.value
           ]"
         >
           <div>
-            <span text-sm text="black/60 dark:white/65" font-normal class="inline <sm:hidden">{{ label }}</span>
+            <span text-sm text="white/60" font-normal class="inline <sm:hidden">{{ label }}</span>
           </div>
-          <div v-if="resolvedSlices.length > 0" class="break-words" text="primary-700 dark:primary-100">
+          <div v-if="resolvedSlices.length > 0" class="break-words" text="white/95">
             <template v-for="(slice, sliceIndex) in resolvedSlices" :key="sliceIndex">
               <ChatToolCallBlock
                 v-if="slice.type === 'tool-call' && !isVisitorHiddenTool(slice.toolCall.toolName)"
@@ -128,9 +132,9 @@ const hideInternalFailure = computed(() => !creation.value && !laserCard.value
           </div>
           <div v-else-if="showLoader" class="flex items-center gap-2 py-0.5">
             <div i-eos-icons:three-dots-loading />
-            <span class="text-xs text-primary-600/70 dark:text-primary-200/70">宜小智 正在思考，请稍候…</span>
+            <span class="text-xs text-white/70">宜小智 正在思考，请稍候…</span>
           </div>
-          <div v-else-if="toolPending" class="flex items-center gap-2 py-0.5 text-xs text-primary-600/70 dark:text-primary-200/70">
+          <div v-else-if="toolPending" class="flex items-center gap-2 py-0.5 text-xs text-white/70">
             <div i-eos-icons:three-dots-loading />
             <span>宜小智 正在制作，请耐心等待…</span>
           </div>
